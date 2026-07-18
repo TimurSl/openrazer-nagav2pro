@@ -263,3 +263,104 @@ class RazerMouse(__RazerDevice):
             self._dbus_interfaces['scroll'].setScrollSmartReel(enabled)
         else:
             raise NotImplementedError()
+
+    @property
+    def hyperscroll_profile(self) -> int:
+        """
+        Get the active hyperscroll profile
+
+        :return: The active profile (1-6)
+        :rtype: int
+
+        :raises NotImplementedError: If function is not supported
+        """
+        if self.has('hyperscroll_profile'):
+            return int(self._dbus_interfaces['scroll'].getHyperscrollProfile())
+        else:
+            raise NotImplementedError()
+
+    @hyperscroll_profile.setter
+    def hyperscroll_profile(self, profile: int) -> None:
+        """
+        Set the active hyperscroll profile
+
+        :param profile: The profile to activate (1-6)
+        :type profile: int
+
+        :raises NotImplementedError: If function is not supported
+        """
+        if self.has('hyperscroll_profile'):
+            self._dbus_interfaces['scroll'].setHyperscrollProfile(profile)
+        else:
+            raise NotImplementedError()
+
+    @property
+    def hyperscroll_profile_enabled(self) -> int:
+        """
+        Get the enabled hyperscroll profile stages
+
+        :return: Bit mask of enabled stages (1-63)
+        :rtype: int
+
+        :raises NotImplementedError: If function is not supported
+        """
+        if self.has('hyperscroll_profile_enabled'):
+            return int(self._dbus_interfaces['scroll'].getHyperscrollProfileEnabled())
+        else:
+            raise NotImplementedError()
+
+    @hyperscroll_profile_enabled.setter
+    def hyperscroll_profile_enabled(self, enabled: int) -> None:
+        """
+        Set the enabled hyperscroll profile stages
+
+        :param enabled: Bit mask of enabled stages (1-63)
+        :type enabled: int
+
+        :raises NotImplementedError: If function is not supported
+        """
+        if self.has('hyperscroll_profile_enabled'):
+            self._dbus_interfaces['scroll'].setHyperscrollProfileEnabled(enabled)
+        else:
+            raise NotImplementedError()
+
+    @property
+    def hyperscroll_custom_profile(self) -> str:
+        """
+        Get the complete custom hyperscroll curve data
+
+        :return: The 560-byte opaque curve data as 1120 hexadecimal characters
+        :rtype: str
+
+        :raises NotImplementedError: If function is not supported
+        """
+        if self.has('hyperscroll_custom_profile'):
+            return str(self._dbus_interfaces['scroll'].getHyperscrollCustomProfile())
+        else:
+            raise NotImplementedError()
+
+    @hyperscroll_custom_profile.setter
+    def hyperscroll_custom_profile(self, profile: str) -> None:
+        """
+        Set the complete custom hyperscroll curve data
+
+        :param profile: The 560-byte opaque curve data as exactly 1120 hexadecimal characters
+        :type profile: str
+
+        :raises NotImplementedError: If function is not supported
+        """
+        if self.has('hyperscroll_custom_profile'):
+            self._dbus_interfaces['scroll'].setHyperscrollCustomProfile(profile)
+        else:
+            raise NotImplementedError()
+
+    def save_hyperscroll_custom_profile(self) -> None:
+        """
+        Save the custom hyperscroll curve data to the device
+
+        :raises NotImplementedError: If function is not supported
+        """
+        if self.has('hyperscroll_custom_profile_save'):
+            self._dbus_interfaces['scroll'].saveHyperscrollCustomProfile()
+        else:
+            raise NotImplementedError()

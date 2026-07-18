@@ -2952,6 +2952,255 @@ static ssize_t razer_attr_read_scroll_smart_reel(struct device *dev, struct devi
     return sysfs_emit(buf, "%d\n", response.arguments[1]);
 }
 
+static int razer_get_hyperscroll_profile(struct razer_mouse_device *device, unsigned char *profile)
+{
+    struct razer_report request = {0};
+    struct razer_report response = {0};
+    int err;
+
+    request = razer_chroma_misc_get_hyperscroll_profile();
+    request.transaction_id.id = 0x1f;
+
+    err = razer_send_payload(device, &request, &response);
+    if (err)
+        return err;
+
+    if (response.arguments[0] != 0x01 || response.arguments[1] < 1 ||
+        response.arguments[1] > 6)
+        return -EINVAL;
+
+    *profile = response.arguments[1];
+
+    return 0;
+}
+
+static int razer_get_hyperscroll_custom_profile(struct razer_mouse_device *device, unsigned char *profile);
+
+static ssize_t razer_attr_write_hyperscroll_profile(struct device *dev, struct device_attribute *attr, const char *buf, size_t count)
+{
+    struct razer_mouse_device *device = dev_get_drvdata(dev);
+    struct razer_report request = {0};
+    struct razer_report response = {0};
+    unsigned int profile;
+    int err;
+
+    if (kstrtouint(buf, 0, &profile) < 0 || profile < 1 || profile > 6)
+        return -EINVAL;
+
+    request = razer_chroma_misc_set_hyperscroll_profile(profile);
+    request.transaction_id.id = 0x1f;
+
+    err = razer_send_payload(device, &request, &response);
+    if (err)
+        return err;
+
+    return count;
+}
+
+static ssize_t razer_attr_read_hyperscroll_profile(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    struct razer_mouse_device *device = dev_get_drvdata(dev);
+    unsigned char profile;
+    int err;
+
+    err = razer_get_hyperscroll_profile(device, &profile);
+    if (err)
+        return err;
+
+    return sysfs_emit(buf, "%u\n", profile);
+}
+
+static ssize_t razer_attr_write_hyperscroll_profile_enabled(struct device *dev, struct device_attribute *attr, const char *buf, size_t count)
+{
+    struct razer_mouse_device *device = dev_get_drvdata(dev);
+    struct razer_report request = {0};
+    struct razer_report response = {0};
+    unsigned int mask;
+    unsigned char profile;
+    int err;
+
+    if (kstrtouint(buf, 0, &mask) < 0 || mask < 1 || mask > 63)
+        return -EINVAL;
+
+    err = razer_get_hyperscroll_profile(device, &profile);
+    if (err)
+        return err;
+
+    request = razer_chroma_misc_set_hyperscroll_profile_enabled(profile, mask);
+    request.transaction_id.id = 0x1f;
+
+    err = razer_send_payload(device, &request, &response);
+    if (err)
+        return err;
+
+    return count;
+}
+
+static int razer_get_hyperscroll_profile_enabled(struct razer_mouse_device *device, unsigned char *mask)
+{
+    struct razer_report request = {0};
+    struct razer_report response = {0};
+    unsigned char profile;
+    unsigned char id;
+    unsigned char enabled = 0;
+    size_t index;
+    int err;
+
+    err = razer_get_hyperscroll_profile(device, &profile);
+    if (err)
+        return err;
+
+    request = razer_chroma_misc_get_hyperscroll_profile_enabled(profile);
+    request.transaction_id.id = 0x1f;
+
+    err = razer_send_payload(device, &request, &response);
+    if (err)
+        return err;
+
+    if (response.arguments[0] != 0x01 || response.arguments[1] != profile ||
+        response.arguments[2] < 1 || response.arguments[2] > 6)
+        return -EINVAL;
+
+    for (index = 0; index < response.arguments[2]; index++) {
+        id = response.arguments[3 + index];
+        if (!(id & 0x80) || (id & 0x7f) < 1 || (id & 0x7f) > 6)
+            return -EINVAL;
+        if (enabled & BIT((id & 0x7f) - 1))
+            return -EINVAL;
+        enabled |= BIT((id & 0x7f) - 1);
+    }
+
+    *mask = enabled;
+    return 0;
+}
+
+static ssize_t razer_attr_read_hyperscroll_profile_enabled(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    struct razer_mouse_device *device = dev_get_drvdata(dev);
+    unsigned char mask;
+    int err;
+
+    err = razer_get_hyperscroll_profile_enabled(device, &mask);
+    if (err)
+        return err;
+
+    return sysfs_emit(buf, "%u\n", mask);
+}
+
+static ssize_t razer_attr_write_hyperscroll_custom_profile(struct device *dev, struct device_attribute *attr, const char *buf, size_t count)
+{
+    struct razer_mouse_device *device = dev_get_drvdata(dev);
+    unsigned char profile[RAZER_HYPERSCROLL_CUSTOM_PROFILE_SIZE];
+    size_t length = count;
+
+    if (length && buf[length - 1] == '\n')
+        length--;
+    if (length != RAZER_HYPERSCROLL_CUSTOM_PROFILE_SIZE * 2)
+        return -EINVAL;
+    if (hex2bin(profile, buf, sizeof(profile)))
+        return -EINVAL;
+
+    mutex_lock(&device->lock);
+    memcpy(device->hyperscroll.custom_profile, profile, sizeof(profile));
+    device->hyperscroll.custom_profile_valid = true;
+    mutex_unlock(&device->lock);
+
+    return count;
+}
+
+static ssize_t razer_attr_read_hyperscroll_custom_profile(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    struct razer_mouse_device *device = dev_get_drvdata(dev);
+    unsigned char profile[RAZER_HYPERSCROLL_CUSTOM_PROFILE_SIZE];
+    int err;
+
+    err = razer_get_hyperscroll_custom_profile(device, profile);
+    if (err)
+        return err;
+
+    bin2hex(buf, profile, sizeof(profile));
+    buf[sizeof(profile) * 2] = '\n';
+
+    return sizeof(profile) * 2 + 1;
+}
+
+static int razer_get_hyperscroll_custom_profile(struct razer_mouse_device *device, unsigned char *profile)
+{
+    /* Captured 0x04 packets use these selectors to address each Custom block. */
+    static const struct {
+        unsigned char command;
+        unsigned char selector[5];
+        size_t selector_length;
+    } blocks[] = {
+        { 0x09, { 0x01 }, 1 },
+        { 0x03, { 0x01, 0x06, 0x01 }, 3 },
+        { 0x04, { 0x01, 0x06, 0x01, 0x00, 0x00 }, 5 },
+        { 0x04, { 0x01, 0x06, 0x01, 0x00, 0x08 }, 5 },
+        { 0x04, { 0x01, 0x06, 0x02, 0x00, 0x00 }, 5 },
+        { 0x04, { 0x01, 0x06, 0x02, 0x00, 0x08 }, 5 },
+        { 0x04, { 0x01, 0x06, 0x03, 0x00, 0x00 }, 5 },
+    };
+    struct razer_report request = {0};
+    struct razer_report response = {0};
+    size_t index;
+    int err;
+
+    for (index = 0; index < ARRAY_SIZE(blocks); index++) {
+        request = razer_chroma_misc_get_hyperscroll_custom_profile(blocks[index].command,
+                                                                    blocks[index].selector,
+                                                                    blocks[index].selector_length);
+        request.transaction_id.id = 0x1f;
+
+        err = razer_send_payload(device, &request, &response);
+        if (err)
+            return err;
+
+        memcpy(&profile[index * 0x50], response.arguments, 0x50);
+    }
+
+    mutex_lock(&device->lock);
+    memcpy(device->hyperscroll.custom_profile, profile, RAZER_HYPERSCROLL_CUSTOM_PROFILE_SIZE);
+    device->hyperscroll.custom_profile_valid = true;
+    mutex_unlock(&device->lock);
+
+    return 0;
+}
+
+static ssize_t razer_attr_write_hyperscroll_custom_profile_save(struct device *dev, struct device_attribute *attr, const char *buf, size_t count)
+{
+    static const unsigned char commands[] = { 0x09, 0x03, 0x04, 0x04, 0x04, 0x04, 0x04 };
+    struct razer_mouse_device *device = dev_get_drvdata(dev);
+    struct razer_report request = {0};
+    struct razer_report response = {0};
+    unsigned char profile[RAZER_HYPERSCROLL_CUSTOM_PROFILE_SIZE];
+    bool save;
+    size_t index;
+    int err;
+
+    if (kstrtobool(buf, &save) < 0 || !save)
+        return -EINVAL;
+
+    mutex_lock(&device->lock);
+    if (!device->hyperscroll.custom_profile_valid) {
+        mutex_unlock(&device->lock);
+        return -ENODATA;
+    }
+    memcpy(profile, device->hyperscroll.custom_profile, sizeof(profile));
+    mutex_unlock(&device->lock);
+
+    for (index = 0; index < ARRAY_SIZE(commands); index++) {
+        request = razer_chroma_misc_set_hyperscroll_custom_profile(commands[index],
+                                                                    &profile[index * 0x50]);
+        request.transaction_id.id = 0x1f;
+
+        err = razer_send_payload(device, &request, &response);
+        if (err)
+            return err;
+    }
+
+    return count;
+}
+
 static ssize_t razer_attr_write_tilt_hwheel(struct device *dev, struct device_attribute *attr, const char *buf, size_t count)
 {
     struct razer_mouse_device *device = dev_get_drvdata(dev);
@@ -5776,6 +6025,10 @@ static DEVICE_ATTR(device_idle_time,          0660, razer_attr_read_device_idle_
 static DEVICE_ATTR(scroll_mode,               0660, razer_attr_read_scroll_mode,           razer_attr_write_scroll_mode);
 static DEVICE_ATTR(scroll_acceleration,       0660, razer_attr_read_scroll_acceleration,   razer_attr_write_scroll_acceleration);
 static DEVICE_ATTR(scroll_smart_reel,         0660, razer_attr_read_scroll_smart_reel,     razer_attr_write_scroll_smart_reel);
+static DEVICE_ATTR(hyperscroll_profile,       0660, razer_attr_read_hyperscroll_profile,   razer_attr_write_hyperscroll_profile);
+static DEVICE_ATTR(hyperscroll_profile_enabled, 0660, razer_attr_read_hyperscroll_profile_enabled, razer_attr_write_hyperscroll_profile_enabled);
+static DEVICE_ATTR(hyperscroll_custom_profile, 0660, razer_attr_read_hyperscroll_custom_profile, razer_attr_write_hyperscroll_custom_profile);
+static DEVICE_ATTR(hyperscroll_custom_profile_save, 0220, NULL, razer_attr_write_hyperscroll_custom_profile_save);
 
 static DEVICE_ATTR(tilt_hwheel,               0660, razer_attr_read_tilt_hwheel,           razer_attr_write_tilt_hwheel);
 static DEVICE_ATTR(tilt_repeat,               0660, razer_attr_read_tilt_repeat,           razer_attr_write_tilt_repeat);
@@ -7013,6 +7266,10 @@ static int razer_mouse_probe(struct hid_device *hdev, const struct hid_device_id
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_dpi);
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_dpi_stages);
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_poll_rate);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_hyperscroll_profile);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_hyperscroll_profile_enabled);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_hyperscroll_custom_profile);
+            CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_hyperscroll_custom_profile_save);
 
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_charge_level);
             CREATE_DEVICE_FILE(&hdev->dev, &dev_attr_charge_status);
@@ -8154,6 +8411,10 @@ static void razer_mouse_disconnect(struct hid_device *hdev)
             device_remove_file(&hdev->dev, &dev_attr_dpi);
             device_remove_file(&hdev->dev, &dev_attr_dpi_stages);
             device_remove_file(&hdev->dev, &dev_attr_poll_rate);
+            device_remove_file(&hdev->dev, &dev_attr_hyperscroll_profile);
+            device_remove_file(&hdev->dev, &dev_attr_hyperscroll_profile_enabled);
+            device_remove_file(&hdev->dev, &dev_attr_hyperscroll_custom_profile);
+            device_remove_file(&hdev->dev, &dev_attr_hyperscroll_custom_profile_save);
 
             device_remove_file(&hdev->dev, &dev_attr_charge_level);
             device_remove_file(&hdev->dev, &dev_attr_charge_status);

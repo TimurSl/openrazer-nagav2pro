@@ -1552,6 +1552,91 @@ struct razer_report razer_chroma_misc_get_scroll_smart_reel(void)
 }
 
 /**
+ * Get the active Naga V2 Pro hyperscroll profile.
+ */
+struct razer_report razer_chroma_misc_get_hyperscroll_profile(void)
+{
+    struct razer_report report = get_razer_report(0x15, 0x80, 0x02);
+
+    report.arguments[0] = 0x01;
+
+    return report;
+}
+
+/**
+ * Set the active Naga V2 Pro hyperscroll profile.
+ */
+struct razer_report razer_chroma_misc_set_hyperscroll_profile(unsigned char profile)
+{
+    struct razer_report report = get_razer_report(0x15, 0x00, 0x02);
+
+    report.arguments[0] = 0x01;
+    report.arguments[1] = profile;
+
+    return report;
+}
+
+/**
+ * Get the enabled Naga V2 Pro hyperscroll profiles for an active profile.
+ */
+struct razer_report razer_chroma_misc_get_hyperscroll_profile_enabled(unsigned char profile)
+{
+    struct razer_report report = get_razer_report(0x15, 0x87, 0x09);
+
+    report.arguments[0] = 0x01;
+    report.arguments[1] = profile;
+
+    return report;
+}
+
+/**
+ * Set the enabled Naga V2 Pro hyperscroll profiles.
+ */
+struct razer_report razer_chroma_misc_set_hyperscroll_profile_enabled(unsigned char profile, unsigned char mask)
+{
+    struct razer_report report = get_razer_report(0x15, 0x07, 0x09);
+    unsigned char id;
+    unsigned char index = 3;
+
+    report.arguments[0] = 0x01;
+    report.arguments[1] = profile;
+
+    for (id = 1; id <= 6; id++) {
+        if (mask & BIT(id - 1)) {
+            report.arguments[2]++;
+            report.arguments[index++] = 0x80 | id;
+        }
+    }
+
+    return report;
+}
+
+/**
+ * Read one 80-byte block of the Naga V2 Pro custom hyperscroll profile.
+ */
+struct razer_report razer_chroma_misc_get_hyperscroll_custom_profile(unsigned char command, const unsigned char *selector, size_t selector_length)
+{
+    struct razer_report report = get_razer_report(0x15, command | 0x80, 0x50);
+
+    if (selector_length <= sizeof(report.arguments))
+        memcpy(report.arguments, selector, selector_length);
+
+    return report;
+}
+
+/**
+ * Write one 80-byte block of the Naga V2 Pro custom hyperscroll profile.
+ */
+struct razer_report razer_chroma_misc_set_hyperscroll_custom_profile(unsigned char command, const unsigned char *profile)
+{
+    struct razer_report report = get_razer_report(0x15, command, 0x50);
+
+    memcpy(report.arguments, profile, 0x50);
+
+    return report;
+}
+
+/**
  * Set LED mode for HyperPolling Wireless Dongle
  * 1 = Connection Status
  * 2 = Battery Status

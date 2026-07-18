@@ -487,41 +487,48 @@ class RazerDevice(DBusService):
                     colors = self.zone[i]["colors"]
                     speed = self.zone[i]["speed"]
                     wave_dir = self.zone[i]["wave_dir"]
-                    if self.get_num_arguments(effect_func) == 0:
-                        effect_func()
-                    elif self.get_num_arguments(effect_func) == 1:
-                        # there are 2 effects which require 1 argument.
-                        # these are: Starlight (Random) and Wave.
-                        if effect == 'starlightRandom':
-                            effect_func(speed)
-                        elif effect == 'wave':
-                            effect_func(wave_dir)
-                        elif effect == 'wheel':
-                            effect_func(wave_dir)
-                        elif effect == 'rippleRandomColour':
-                            # do nothing. this is handled in the ripple manager.
-                            pass
+                    try:
+                        if self.get_num_arguments(effect_func) == 0:
+                            effect_func()
+                        elif self.get_num_arguments(effect_func) == 1:
+                            # there are 2 effects which require 1 argument.
+                            # these are: Starlight (Random) and Wave.
+                            if effect == 'starlightRandom':
+                                effect_func(speed)
+                            elif effect == 'wave':
+                                effect_func(wave_dir)
+                            elif effect == 'wheel':
+                                effect_func(wave_dir)
+                            elif effect == 'rippleRandomColour':
+                                # do nothing. this is handled in the ripple manager.
+                                pass
+                            else:
+                                self.logger.error("%s: Effect requires 1 argument but don't know how to handle it!", self.__class__.__name__)
+                        elif self.get_num_arguments(effect_func) == 3:
+                            effect_func(colors[0], colors[1], colors[2])
+                        elif self.get_num_arguments(effect_func) == 4:
+                            # starlight/reactive have different arguments.
+                            if effect == 'starlightSingle' or effect == 'reactive':
+                                effect_func(colors[0], colors[1], colors[2], speed)
+                            elif effect == 'ripple':
+                                # do nothing. this is handled in the ripple manager.
+                                pass
+                            else:
+                                self.logger.error("%s: Effect requires 4 arguments but don't know how to handle it!", self.__class__.__name__)
+                        elif self.get_num_arguments(effect_func) == 6:
+                            effect_func(colors[0], colors[1], colors[2], colors[3], colors[4], colors[5])
+                        elif self.get_num_arguments(effect_func) == 7:
+                            effect_func(colors[0], colors[1], colors[2], colors[3], colors[4], colors[5], speed)
+                        elif self.get_num_arguments(effect_func) == 9:
+                            effect_func(colors[0], colors[1], colors[2], colors[3], colors[4], colors[5], colors[6], colors[7], colors[8])
                         else:
-                            self.logger.error("%s: Effect requires 1 argument but don't know how to handle it!", self.__class__.__name__)
-                    elif self.get_num_arguments(effect_func) == 3:
-                        effect_func(colors[0], colors[1], colors[2])
-                    elif self.get_num_arguments(effect_func) == 4:
-                        # starlight/reactive have different arguments.
-                        if effect == 'starlightSingle' or effect == 'reactive':
-                            effect_func(colors[0], colors[1], colors[2], speed)
-                        elif effect == 'ripple':
-                            # do nothing. this is handled in the ripple manager.
-                            pass
-                        else:
-                            self.logger.error("%s: Effect requires 4 arguments but don't know how to handle it!", self.__class__.__name__)
-                    elif self.get_num_arguments(effect_func) == 6:
-                        effect_func(colors[0], colors[1], colors[2], colors[3], colors[4], colors[5])
-                    elif self.get_num_arguments(effect_func) == 7:
-                        effect_func(colors[0], colors[1], colors[2], colors[3], colors[4], colors[5], speed)
-                    elif self.get_num_arguments(effect_func) == 9:
-                        effect_func(colors[0], colors[1], colors[2], colors[3], colors[4], colors[5], colors[6], colors[7], colors[8])
-                    else:
-                        self.logger.error("%s: Couldn't detect effect argument count!", self.__class__.__name__)
+                            self.logger.error("%s: Couldn't detect effect argument count!", self.__class__.__name__)
+                    except OSError:
+                        self.logger.exception(
+                            "Failed to restore effect '%s' for zone '%s'!",
+                            effect,
+                            i,
+                        )
 
     def set_persistence(self, zone, key, value):
         """
