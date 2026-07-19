@@ -10,18 +10,25 @@ Usage:
   razer-mode.sh enabled MASK
   razer-mode.sh custom-get
   razer-mode.sh custom-set HEX_PROFILE
+  razer-mode.sh custom-extreme firmest|lightest
 
 Naga V2 Pro controls:
   profile  Select the active hyperscroll profile (1-6)
   enabled  Set enabled profile stages as a bitmask (1-63)
   custom-get  Read the saved 560-byte custom curve as 1120 hexadecimal characters
   custom-set  Write and save a 1120-character hexadecimal custom curve
+  custom-extreme  Update and activate Custom with maximum or zero tension
 EOF
 }
 
 if [[ $# -lt 1 ]]; then
     usage >&2
     exit 2
+fi
+
+if [[ $1 == "--help" || $1 == "-h" ]]; then
+    usage
+    exit 0
 fi
 
 mode=$1
@@ -46,6 +53,10 @@ case "$mode" in
         [[ $# -eq 1 && "$1" =~ ^[[:xdigit:]]{1120}$ ]] || { usage >&2; exit 2; }
         custom_profile=${1,,}
         ;;
+    custom-extreme)
+        [[ $# -eq 1 && ( $1 == firmest || $1 == lightest ) ]] || { usage >&2; exit 2; }
+        extreme=$1
+        ;;
     *)
         printf 'Unknown mode: %s\n' "$mode" >&2
         usage >&2
@@ -53,7 +64,7 @@ case "$mode" in
         ;;
 esac
 
-value=${profile-${enabled-${custom_profile-}}}
+value=${profile-${enabled-${custom_profile-${extreme-}}}}
 PYTHONPATH="$pythonpath" python3 - "$mode" "$value" <<'PY'
 from contextlib import contextmanager
 import os
@@ -73,6 +84,7 @@ mode, value = sys.argv[1:]
 profile = value if mode == "profile" else None
 enabled = value if mode == "enabled" else None
 custom_profile = value if mode == "custom-set" else None
+extreme = value if mode == "custom-extreme" else None
 wait_seconds = float(os.environ.get("RAZER_MODE_WAIT_SECONDS", "5"))
 current_operation = "starting"
 
@@ -167,6 +179,36 @@ try:
             ):
                 profile_image = device.hyperscroll_custom_profile
             print(f"{device.name}: custom={profile_image}")
+            continue
+
+        if mode == "custom-extreme":
+            if (not device.has("hyperscroll_custom_profile")
+                    or not device.has("hyperscroll_custom_profile_save")):
+                status(f"Skipping {device.name}: saving custom hyperscroll profiles is unsupported.")
+                continue
+            with waiting(
+                f"reading the custom hyperscroll profile from {device.name}",
+                f"Reading the custom hyperscroll profile from {device.name}...",
+            ):
+                profile_image = bytearray.fromhex(device.hyperscroll_custom_profile)
+            if len(profile_image) != 560:
+                raise ValueError("custom profile has to be exactly 560 bytes")
+
+            # Synapse's Custom payload stores the up/down tension scalars at
+            # offsets 88 and 96. 0.0 is smooth; 3.91305 is the captured
+            # maximum-tension endpoint used by Synapse.
+            tension = bytes.fromhex("4e6f7a40") if extreme == "firmest" else bytes(4)
+            profile_image[88:92] = tension
+            profile_image[96:100] = tension
+            with waiting(
+                f"writing and saving the {extreme} custom hyperscroll profile on {device.name}",
+                f"Writing and saving the {extreme} custom hyperscroll profile on {device.name}...",
+            ):
+                device.hyperscroll_custom_profile = profile_image.hex()
+                device.save_hyperscroll_custom_profile()
+                device.hyperscroll_profile = 6
+            print(f"{device.name}: custom-{extreme}")
+            changed += 1
             continue
 
         if mode == "profile":

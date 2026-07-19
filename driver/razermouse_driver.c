@@ -3191,7 +3191,8 @@ static ssize_t razer_attr_write_hyperscroll_custom_profile_save(struct device *d
     for (index = 0; index < ARRAY_SIZE(commands); index++) {
         request = razer_chroma_misc_set_hyperscroll_custom_profile(commands[index],
                                                                     &profile[index * 0x50]);
-        request.transaction_id.id = 0x1f;
+        /* Synapse saves the custom profile as one seven-report transaction. */
+        request.transaction_id.id = 0x14 + index;
 
         err = razer_send_payload(device, &request, &response);
         if (err)
