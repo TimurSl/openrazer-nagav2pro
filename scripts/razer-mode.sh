@@ -11,6 +11,9 @@ Usage:
   razer-mode.sh custom-get
   razer-mode.sh custom-set HEX_PROFILE
   razer-mode.sh custom-extreme firmest|lightest
+  razer-mode.sh custom STEPS TENSION
+  razer-mode.sh bind-get BUTTON normal|hypershift
+  razer-mode.sh bind BUTTON normal|hypershift FUNCTION
 
 Naga V2 Pro controls:
   profile  Select the active hyperscroll profile (1-6)
@@ -18,6 +21,10 @@ Naga V2 Pro controls:
   custom-get  Read the saved 560-byte custom curve as 1120 hexadecimal characters
   custom-set  Write and save a 1120-character hexadecimal custom curve
   custom-extreme  Update and activate Custom with maximum or zero tension
+  custom  Build and activate a Custom profile: 8-96 steps, tension 0-100
+  bind-get  Read the function of a button (hexadecimal ID, e.g. 0x40)
+  bind  Set it: off, mouse:1, key:0x04, key:0x04+0x02 (HID key + modifiers)
+        or hypershift
 EOF
 }
 
@@ -57,6 +64,19 @@ case "$mode" in
         [[ $# -eq 1 && ( $1 == firmest || $1 == lightest ) ]] || { usage >&2; exit 2; }
         extreme=$1
         ;;
+    custom)
+        [[ $# -eq 2 && "$1" =~ ^[0-9]{1,2}$ && "$2" =~ ^[0-9]{1,3}$ ]] || { usage >&2; exit 2; }
+        custom="$1 $2"
+        ;;
+    bind-get)
+        [[ $# -eq 2 && "$1" =~ ^0x[[:xdigit:]]{1,2}$ && ( $2 == normal || $2 == hypershift ) ]] || { usage >&2; exit 2; }
+        custom="$1 $2"
+        ;;
+    bind)
+        [[ $# -eq 3 && "$1" =~ ^0x[[:xdigit:]]{1,2}$ && ( $2 == normal || $2 == hypershift ) ]] || { usage >&2; exit 2; }
+        [[ $3 =~ ^(off|hypershift|mouse:[1-9]|key:0x[[:xdigit:]]{1,2}(\+0x[[:xdigit:]]{1,2})?)$ ]] || { usage >&2; exit 2; }
+        custom="$1 $2 $3"
+        ;;
     *)
         printf 'Unknown mode: %s\n' "$mode" >&2
         usage >&2
@@ -64,7 +84,7 @@ case "$mode" in
         ;;
 esac
 
-value=${profile-${enabled-${custom_profile-${extreme-}}}}
+value=${profile-${enabled-${custom_profile-${extreme-${custom-}}}}}
 PYTHONPATH="$pythonpath" python3 - "$mode" "$value" <<'PY'
 from contextlib import contextmanager
 import os
@@ -73,6 +93,7 @@ import threading
 
 try:
     import openrazer.client
+    from openrazer import naga_v2_pro
 except ImportError as error:
     raise SystemExit(
         "OpenRazer Python bindings are unavailable "
@@ -114,6 +135,25 @@ def waiting(operation, message):
         finished.set()
         if reporter is not None:
             reporter.join()
+
+
+def parse_function(text):
+    if text == "off":
+        return naga_v2_pro.ButtonFunction(naga_v2_pro.FUNCTION_DISABLED, b"")
+    if text == "hypershift":
+        return naga_v2_pro.hypershift_function()
+    kind, argument = text.split(":")
+    if kind == "mouse":
+        return naga_v2_pro.mouse_function(int(argument))
+    key, _, modifiers = argument.partition("+")
+    return naga_v2_pro.key_function(int(key, 16), int(modifiers or "0", 16))
+
+
+def activate_custom(device):
+    enabled_mask = device.hyperscroll_profile_enabled
+    if not enabled_mask & 32:
+        device.hyperscroll_profile_enabled = enabled_mask | 32
+    device.hyperscroll_profile = naga_v2_pro.CUSTOM
 
 
 def is_dbus_error(error):
@@ -190,25 +230,50 @@ try:
                 f"reading the custom hyperscroll profile from {device.name}",
                 f"Reading the custom hyperscroll profile from {device.name}...",
             ):
-                profile_image = bytearray.fromhex(device.hyperscroll_custom_profile)
-            if len(profile_image) != 560:
-                raise ValueError("custom profile has to be exactly 560 bytes")
-
-            # Synapse's Custom payload stores the up/down tension scalars at
-            # offsets 88 and 96. 0.0 is smooth; 3.91305 is the captured
-            # maximum-tension endpoint used by Synapse.
-            tension = bytes.fromhex("4e6f7a40") if extreme == "firmest" else bytes(4)
-            profile_image[88:92] = tension
-            profile_image[96:100] = tension
+                profile_image = bytes.fromhex(device.hyperscroll_custom_profile)
+            profile_image = naga_v2_pro.with_tension(profile_image, 100 if extreme == "firmest" else 0)
             with waiting(
                 f"writing and saving the {extreme} custom hyperscroll profile on {device.name}",
                 f"Writing and saving the {extreme} custom hyperscroll profile on {device.name}...",
             ):
                 device.hyperscroll_custom_profile = profile_image.hex()
                 device.save_hyperscroll_custom_profile()
-                device.hyperscroll_profile = 6
+                activate_custom(device)
             print(f"{device.name}: custom-{extreme}")
             changed += 1
+            continue
+
+        if mode == "custom":
+            steps, tension = map(int, value.split())
+            with waiting(
+                f"writing and saving the custom hyperscroll profile on {device.name}",
+                f"Writing a custom profile with {steps} steps and tension {tension} to {device.name}...",
+            ):
+                device.set_hyperscroll_custom(steps, tension)
+                activate_custom(device)
+            print(f"{device.name}: steps={steps}, tension={tension}")
+            changed += 1
+            continue
+
+        if mode in ("bind", "bind-get"):
+            if not device.has("button_mapping"):
+                status(f"Skipping {device.name}: button mappings are unsupported.")
+                continue
+            button, layer, *function = value.split()
+            hypershift = layer == "hypershift"
+            if function:
+                with waiting(
+                    f"setting button {button} on {device.name}",
+                    f"Setting button {button} ({layer} layer) on {device.name}...",
+                ):
+                    device.set_button_mapping(int(button, 16), parse_function(function[0]), hypershift)
+                changed += 1
+            with waiting(
+                f"reading button {button} from {device.name}",
+                f"Reading button {button} ({layer} layer) from {device.name}...",
+            ):
+                current = device.get_button_mapping(int(button, 16), hypershift)
+            print(f"{device.name}: button={button}, layer={layer}, function=0x{current.function:02x}, data={current.data.hex()}")
             continue
 
         if mode == "profile":
@@ -244,7 +309,7 @@ try:
     if supported == 0:
         status("No connected device supports the Naga V2 Pro hyperscroll controls.")
 
-    if mode not in ("list", "get", "custom-get") and changed == 0:
+    if mode not in ("list", "get", "custom-get", "bind-get") and changed == 0:
         raise SystemExit("No connected device supports this hyperscroll control")
 except Exception as error:
     if is_dbus_error(error):

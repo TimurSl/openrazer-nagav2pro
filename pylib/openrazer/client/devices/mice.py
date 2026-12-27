@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+import dbus as _dbus  # type: ignore
+from openrazer import naga_v2_pro as _naga_v2_pro
 from openrazer.client.devices import RazerDevice as __RazerDevice
 
 
@@ -362,5 +364,80 @@ class RazerMouse(__RazerDevice):
         """
         if self.has('hyperscroll_custom_profile_save'):
             self._dbus_interfaces['scroll'].saveHyperscrollCustomProfile()
+        else:
+            raise NotImplementedError()
+
+    def set_hyperscroll_custom(self, steps: int, tension: int, curve: _naga_v2_pro.Curve = _naga_v2_pro.CURVE_DEFAULT) -> None:
+        """
+        Build a custom wheel feel and save it to the device
+
+        This changes the Custom profile, it doesn't activate it.
+
+        :param steps: Steps per wheel revolution (8-96)
+        :type steps: int
+
+        :param tension: Scroll tension (0-100)
+        :type tension: int
+
+        :param curve: Five (x, y) control points of the force curve in percent
+        :type curve: tuple
+
+        :raises ValueError: If a parameter is out of range
+        :raises NotImplementedError: If function is not supported
+        """
+        if not self.has('hyperscroll_custom_profile') or not self.has('hyperscroll_custom_profile_save'):
+            raise NotImplementedError()
+
+        self.hyperscroll_custom_profile = _naga_v2_pro.custom_image(steps, tension, curve).hex()
+        self.save_hyperscroll_custom_profile()
+
+    def get_button_mapping(self, button: int, hypershift: bool = False, profile: int = 1) -> _naga_v2_pro.ButtonFunction:
+        """
+        Get the function of a button in the onboard memory
+
+        :param button: Button ID
+        :type button: int
+
+        :param hypershift: Read the Hypershift layer instead of the normal one
+        :type hypershift: bool
+
+        :param profile: Onboard profile (1-5)
+        :type profile: int
+
+        :return: Function class and data
+        :rtype: ButtonFunction
+
+        :raises NotImplementedError: If function is not supported
+        """
+        if self.has('button_mapping'):
+            mapping = bytes(int(byte) for byte in self._dbus_interfaces['buttons'].getButtonMapping(profile, button, int(hypershift)))
+            return _naga_v2_pro.ButtonFunction(mapping[0], mapping[1:])
+        else:
+            raise NotImplementedError()
+
+    def set_button_mapping(self, button: int, function: _naga_v2_pro.ButtonFunction, hypershift: bool = False, profile: int = 1) -> None:
+        """
+        Set the function of a button in the onboard memory
+
+        The functions are built with openrazer.naga_v2_pro, for example
+        key_function(0x04) or hypershift_function().
+
+        :param button: Button ID
+        :type button: int
+
+        :param function: Function class and data
+        :type function: ButtonFunction
+
+        :param hypershift: Change the Hypershift layer instead of the normal one
+        :type hypershift: bool
+
+        :param profile: Onboard profile (1-5)
+        :type profile: int
+
+        :raises NotImplementedError: If function is not supported
+        """
+        if self.has('button_mapping'):
+            data = _dbus.Array(function.data, signature='y')
+            self._dbus_interfaces['buttons'].setButtonMapping(profile, button, int(hypershift), function.function, data)
         else:
             raise NotImplementedError()

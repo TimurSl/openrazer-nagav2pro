@@ -10,6 +10,7 @@ declare -A files_metadata=(
     ["backlight_matrix_effect_spectrum"]="w;"
     ["backlight_matrix_effect_static"]="w;"
     ["backlight_matrix_effect_wave"]="w;"
+    ["button_mapping"]="rw;01400001010100000000"
     ["charge_colour"]="w;"
     ["charge_effect"]="w;"
     ["charge_level"]="r;255"

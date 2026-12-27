@@ -78,6 +78,7 @@ class RazerDevice(object):
             'hyperscroll_profile_enabled': self._has_feature('razer.device.scroll', ('getHyperscrollProfileEnabled', 'setHyperscrollProfileEnabled')),
             'hyperscroll_custom_profile': self._has_feature('razer.device.scroll', ('getHyperscrollCustomProfile', 'setHyperscrollCustomProfile')),
             'hyperscroll_custom_profile_save': self._has_feature('razer.device.scroll', 'saveHyperscrollCustomProfile'),
+            'button_mapping': self._has_feature('razer.device.buttons', ('getButtonMapping', 'setButtonMapping')),
 
             # Default device is a chroma so lighting capabilities
             'lighting': self._has_feature('razer.device.lighting.chroma'),
@@ -257,6 +258,8 @@ class RazerDevice(object):
                 or self.has('hyperscroll_profile') or self.has('hyperscroll_profile_enabled')
                 or self.has('hyperscroll_custom_profile') or self.has('hyperscroll_custom_profile_save')):
             self._dbus_interfaces['scroll'] = _dbus.Interface(self._dbus, "razer.device.scroll")
+        if self.has('button_mapping'):
+            self._dbus_interfaces['buttons'] = _dbus.Interface(self._dbus, "razer.device.buttons")
 
     def _get_available_features(self) -> dict[str, list[str]]:
         introspect_interface = _dbus.Interface(self._dbus, 'org.freedesktop.DBus.Introspectable')

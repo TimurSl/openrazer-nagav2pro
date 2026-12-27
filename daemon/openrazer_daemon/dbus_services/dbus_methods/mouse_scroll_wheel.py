@@ -107,6 +107,8 @@ def set_hyperscroll_profile(self, profile):
     """
     Set the active hyperscroll profile
 
+    The profile has to be enabled, see set_hyperscroll_profile_enabled.
+
     :param profile: The profile to activate (1-6)
     :type profile: int
     """

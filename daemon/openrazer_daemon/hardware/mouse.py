@@ -1026,6 +1026,8 @@ class RazerNagaV2ProWired(__RazerDeviceBrightnessSuspend):
                'get_hyperscroll_profile', 'set_hyperscroll_profile',
                'get_hyperscroll_profile_enabled', 'set_hyperscroll_profile_enabled',
                'get_hyperscroll_custom_profile', 'set_hyperscroll_custom_profile', 'save_hyperscroll_custom_profile',
+               # Buttons
+               'get_button_mapping', 'set_button_mapping',
                # Logo
                'get_logo_brightness', 'set_logo_brightness',
                'set_logo_wave', 'set_logo_static', 'set_logo_spectrum', 'set_logo_none', 'set_logo_reactive', 'set_logo_breath_random', 'set_logo_breath_single', 'set_logo_breath_dual',

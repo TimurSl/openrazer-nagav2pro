@@ -93,6 +93,7 @@ def test_sysfs_consistency(d):
     check_sysfs("battery", "charge_level")
     check_sysfs("battery", "charge_status")
     check_sysfs("brightness", "matrix_brightness")
+    check_sysfs("button_mapping", "button_mapping")
     check_sysfs("dpi", "dpi")
     check_sysfs("dpi_stages", "dpi_stages")
     check_sysfs("firmware_version", "firmware_version")
