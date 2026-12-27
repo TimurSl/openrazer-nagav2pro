@@ -1,0 +1,103 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""
+Checks the Naga V2 Pro protocol module without a device.
+- Builds the same packets as Synapse in the USB captures.
+- Runs scripts/naga_v2_pro_test.py against its emulated mouse.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+repo_root = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", ".."))
+sys.path.insert(1, os.path.join(repo_root, "pylib"))
+
+from openrazer import naga_v2_pro as naga
+
+# (bytes 0-87 without the zeros at the end, checksum)
+CAPTURED_24_STEPS = [
+    ('00180000005015090128060101182b182b005f0f5f1a5f1a5f645fffff005f4a5f4a5f555f645fffff', '39'),
+    ('00190000005015030106010100000000000000000000000000000000000200020003', '42'),
+    ('001a00000050150401060100000002000000005452a73d000070415452a73d', '74'),
+    ('001b00000050150401060200000002000000005452a73d000070415452a73d', '77'),
+    ('001c00000050150401060300000003000034c40000803f000000000000803f000034440000803f', '79'),
+]
+CAPTURED_LONG_CURVE = [
+    ('001400000050150901280601012e252e250033114c324c49356435ffff00351b35324c534c6433ffff', '73'),
+    ('001500000050150301060101000000004e6f7a40000000004e6f7a40000e000e0003', '42'),
+    ('0016000000501504010601000000080000000042951a3d42b7ac3e98ad2b3df0c6463f36dd3c3d8ce1a13f66144b3d0da8e63f2953563d'
+     'a2791e40098a5f3da4b94d40b3df643d4e6f7a40ea5b663d', '74'),
+    ('001700000050150401060100080006e5e78f40d4d5513d701ba3407fe1403d47d2b640ea7e333deb9ccd403db4283dbd0de540076e223d'
+     '4e6ffa4027a5203d', '7a'),
+    ('0018000000501504010602000000080000000027a5203d3f24403f63e7223d8a8bbd3f17ae293d20360c4044f9343dfc82334011ce423d'
+     '3ec959409e34543d4e6f7a40ea5b663d35a396404f6b643d', 'a0'),
+    ('0019000000501504010602000800068f01ae407e995e3db752c34077e6543de54ad440123b493df9b0e34040973a3ddaa3ef4098ad2b3d'
+     '4e6ffa4042951a3d', 'f2'),
+    ('001a00000050150401060300000003000034c40000803f000000000000803f000034440000803f', '79'),
+]
+LONG_CURVE = ((0, 51), (17, 76), (50, 76), (73, 53), (100, 53))
+LONG_SAMPLES = ((0, 6, 13, 20, 27, 35, 43, 50, 58, 66, 74, 83, 92, 100), (0, 9, 18, 27, 35, 43, 50, 58, 66, 74, 81, 88, 94, 100))
+
+
+class TestNagaV2Pro(unittest.TestCase):
+    def assert_captured(self, commands, captured):
+        self.assertEqual(len(commands), len(captured))
+        for command, (start, checksum) in zip(commands, captured):
+            packet = naga.packet(int(start[2:4], 16), command)
+            self.assertEqual(packet.hex(), start.ljust(176, '0') + checksum + '00')
+
+    def test_custom_flat(self):
+        curve = ((0, 95), (15, 95), (26, 95), (26, 95), (100, 95))
+        self.assert_captured(naga.image_commands(naga.custom_image(24, 43, curve)), CAPTURED_24_STEPS)
+
+    def test_custom_long(self):
+        image = naga.custom_image(46, 37, LONG_CURVE, samples=LONG_SAMPLES)
+        self.assert_captured(naga.image_commands(image), CAPTURED_LONG_CURVE)
+
+    def test_short_commands(self):
+        self.assert_captured([naga.set_position(1)], [('001e0000000215000101', '17')])
+        self.assert_captured([naga.set_stages([1, 2, 3, 4, 5, 6], 2)], [('000c000000091507010206818283848586', '19')])
+        self.assert_captured([naga.set_button(0x40, naga.mouse_function(1))], [('00100000000a020c014000010101', '44')])
+        self.assert_captured([naga.set_button(0x40, naga.mouse_function(1), naga.HYPERSHIFT)], [('00110000000a020c014001010101', '45')])
+
+    def test_images_round_trip(self):
+        for steps in (8, 24, 46, 96):
+            for tension in (0, 1, 43, 100):
+                for curve in (naga.CURVE_DEFAULT, naga.CURVE_FLAT, LONG_CURVE, ((0, 0), (0, 100), (0, 0), (100, 100), (100, 0))):
+                    profile = naga.parse_custom_image(naga.custom_image(steps, tension, curve))
+                    self.assertEqual(profile.steps, (steps, steps))
+                    self.assertEqual(profile.tension, (tension, tension))
+                    self.assertEqual(tuple(profile.control_points[0]), curve)
+                    for points in profile.curves[:2]:
+                        self.assertAlmostEqual(points[-1][0], 360 / steps, places=4)
+                        self.assertTrue(all(0 <= force <= naga.FORCE_MAX + 1e-6 for _, force in points))
+
+    def test_tension(self):
+        image = naga.with_tension(naga.custom_image((24, 46), (43, 10), LONG_CURVE), 100)
+        profile = naga.parse_custom_image(image)
+        self.assertEqual((profile.steps, profile.tension), ((24, 46), (100, 100)))
+        self.assertAlmostEqual(max(force for _, force in profile.curves[0]), 0.2 * 0.76, places=5)
+
+    def test_invalid(self):
+        for arguments in ((7, 50), (97, 50), (24, 101), (24, 50, ((0, 0), (100, 0)))):
+            with self.assertRaises(ValueError):
+                naga.custom_image(*arguments)
+        for image in (bytes(560), b'\xff' * 560, bytes(10)):
+            with self.assertRaises(ValueError):
+                naga.parse_custom_image(image)
+        with self.assertRaises(ValueError):
+            naga.set_stages([1, 1])
+        with self.assertRaises(ValueError):
+            naga.set_stages([1, 2], 3)
+
+    def test_interactive_script(self):
+        script = os.path.join(repo_root, "scripts", "naga_v2_pro_test.py")
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([sys.executable, script, "--demo", "--yes"], cwd=directory, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
