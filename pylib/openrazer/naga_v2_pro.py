@@ -311,11 +311,61 @@ def image_commands(image: bytes) -> list[Command]:
             for index in used_blocks(image)]
 
 
-def read_block(index: int) -> Command:
+def block_points(image: bytes, index: int) -> int:
+    """
+    Get how many points a curve block has according to the header of the image
+    """
+    first = {2: (0, 0), 3: (0, 8), 4: (1, 0), 5: (1, 8), 6: (2, 0)}
+    if index not in first:
+        return 0
+    number, offset = first[index]
+    return max(0, min(POINTS_PER_BLOCK, _point_counts(image)[number] - offset))
+
+
+def read_block(index: int, points: int = 0) -> Command:
     """
     Read one of the seven blocks of a custom profile image
+
+    :param index: Index of the block
+    :param points: Number of points to ask for, only used by the curve blocks
     """
-    return Command(0x15, 0x80 | IMAGE_COMMANDS[index], IMAGE_SELECTORS[index].ljust(BLOCK_SIZE, b'\0'))
+    selector = IMAGE_SELECTORS[index]
+    if IMAGE_COMMANDS[index] == 0x04:
+        selector += struct.pack('>H', points)
+    return Command(0x15, 0x80 | IMAGE_COMMANDS[index], selector.ljust(BLOCK_SIZE, b'\0'))
+
+
+def parse_settings(block: bytes) -> tuple[tuple[int, int], tuple[int, int], tuple[Curve, Curve]]:
+    """
+    Get steps, tension and control points out of the first block of an image
+    """
+    if len(block) < BLOCK_SIZE or block[2] != CUSTOM:
+        raise ValueError("not a custom profile image")
+
+    controls: list[Curve] = []
+    position = 9
+    for _ in range(2):
+        points: list[Point] = []
+        while block[position] != 0xff:
+            points.append((block[position], block[position + 1]))
+            position += 2
+            if position + 1 >= BLOCK_SIZE:
+                raise ValueError("unterminated curve in the custom profile image")
+        controls.append(points)
+        position += 2
+
+    return (block[5], block[7]), (block[6], block[8]), (controls[0], controls[1])
+
+
+def image_from_settings(block: bytes) -> bytes:
+    """
+    Rebuild a custom profile image from its first block
+
+    The force curves have the same shape, but other samples than the ones
+    Synapse chose.
+    """
+    steps, tension, controls = parse_settings(block)
+    return custom_image(steps, tension, controls[0], controls[1])
 
 
 def parse_custom_image(image: bytes) -> CustomProfile:
@@ -324,25 +374,14 @@ def parse_custom_image(image: bytes) -> CustomProfile:
     """
     if len(image) != IMAGE_SIZE:
         raise ValueError("a custom profile image has to be 560 bytes")
-    if image[2] != CUSTOM or image[BLOCK_SIZE:BLOCK_SIZE + 2] != bytes((0x01, CUSTOM)):
+    steps, tension, controls = parse_settings(image)
+    if image[BLOCK_SIZE:BLOCK_SIZE + 2] != bytes((0x01, CUSTOM)):
         raise ValueError("not a custom profile image")
-
-    controls: list[Curve] = []
-    position = 9
-    for _ in range(2):
-        points: list[Point] = []
-        while image[position] != 0xff:
-            points.append((image[position], image[position + 1]))
-            position += 2
-            if position + 1 >= BLOCK_SIZE:
-                raise ValueError("unterminated curve in the custom profile image")
-        controls.append(points)
-        position += 2
 
     counts = _point_counts(image)
     curves: list[Curve] = []
     for number, blocks in ((1, (2, 3)), (2, (4, 5)), (3, (6,))):
-        points = []
+        points: list[Point] = []
         for index in blocks:
             if index not in used_blocks(image):
                 continue
@@ -353,17 +392,24 @@ def parse_custom_image(image: bytes) -> CustomProfile:
             points += [struct.unpack_from('<2f', block, 7 + 8 * point) for point in range(count)]
         if len(points) != counts[number - 1]:
             raise ValueError(f"curve {number} has a wrong number of points")
+        # An answer without data must not pass as a curve
+        if number < 3 and abs(points[-1][0] - 360 / steps[number - 1]) > 0.01:
+            raise ValueError(f"curve {number} doesn't span one step")
+        if number == 3 and len(points) > 1 and points[0][0] >= points[-1][0]:
+            raise ValueError("the speed curve is empty")
         curves.append(points)
 
-    return CustomProfile((image[5], image[7]), (image[6], image[8]), (controls[0], controls[1]), (curves[0], curves[1], curves[2]))
+    return CustomProfile(steps, tension, controls, (curves[0], curves[1], curves[2]))
 
 
 def with_tension(image: bytes, tension: int) -> bytes:
     """
     Get a custom profile image with the same steps and curves but another tension
+
+    Only the first block of the image is used.
     """
-    profile = parse_custom_image(image)
-    return custom_image(profile.steps, (tension, tension), profile.control_points[0], profile.control_points[1], profile.curves[2])
+    steps, _, controls = parse_settings(image)
+    return custom_image(steps, (tension, tension), controls[0], controls[1])
 
 
 # Button mappings

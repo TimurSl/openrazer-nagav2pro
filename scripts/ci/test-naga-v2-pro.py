@@ -80,6 +80,24 @@ class TestNagaV2Pro(unittest.TestCase):
         self.assertEqual((profile.steps, profile.tension), ((24, 46), (100, 100)))
         self.assertAlmostEqual(max(force for _, force in profile.curves[0]), 0.2 * 0.76, places=5)
 
+    def test_rebuild_from_settings(self):
+        image = naga.custom_image((24, 46), (43, 10), LONG_CURVE)
+        self.assertEqual(naga.image_from_settings(image[:naga.BLOCK_SIZE]), image)
+
+    def test_empty_answer(self):
+        # A curve without points must not pass as a profile to restore
+        image = bytearray(naga.custom_image(24, 43))
+        for index in (2, 4, 6):
+            image[index * naga.BLOCK_SIZE + 7:(index + 1) * naga.BLOCK_SIZE] = bytes(naga.BLOCK_SIZE - 7)
+        with self.assertRaises(ValueError):
+            naga.parse_custom_image(bytes(image))
+        self.assertEqual(naga.with_tension(bytes(image), 43), naga.custom_image(24, 43))
+
+    def test_read_points(self):
+        image = naga.custom_image(46, 37, LONG_CURVE, samples=LONG_SAMPLES)
+        self.assertEqual([naga.block_points(image, index) for index in range(7)], [0, 0, 8, 6, 8, 6, 3])
+        self.assertEqual(naga.read_block(3, 6).arguments[:7].hex(), '01060100080006')
+
     def test_invalid(self):
         for arguments in ((7, 50), (97, 50), (24, 101), (24, 50, ((0, 0), (100, 0)))):
             with self.assertRaises(ValueError):

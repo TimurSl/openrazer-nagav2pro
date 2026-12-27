@@ -37,13 +37,14 @@ PRODUCT_IDS = {0x00A7: 'кабель', 0x00A8: 'донгл'}
 STATUS = {0: 'новая', 1: 'занята', 2: 'OK', 3: 'ошибка', 4: 'таймаут', 5: 'не поддерживается'}
 
 STAGES = {
+    'probe': 'Диагностика чтения (ничего не меняет)',
     'modes': 'Режимы колеса 1-6',
     'position': 'Номер режима и позиция в списке',
     'cycle': 'Кнопка под колесом',
     'custom': 'Режим Custom: шаги, натяжение, кривая',
     'direction': 'Какая кривая за какое направление',
     'research': 'Неизвестные поля Custom',
-    'buttons': 'Чтение биндов',
+    'buttons': 'Таблица биндов (ничего не меняет)',
     'bind': 'Бинд кнопки',
     'hypershift': 'Hypershift',
     'driver': 'Драйвер razermouse из этого репозитория',
@@ -51,7 +52,7 @@ STAGES = {
 
 MODE_FEEL = {
     naga.STANDARD: 'обычные шаги',
-    naga.DISTINCT: 'тугие, редкие, чёткие шаги',
+    naga.DISTINCT: 'как Standard, но щелчки чётче, разница небольшая',
     naga.ULTRA_FINE: 'мелкие частые шаги',
     naga.ADAPTIVE: 'при быстрой прокрутке сопротивление падает',
     naga.SMOOTH: 'крутится без шагов',
@@ -78,6 +79,13 @@ SECTIONS = {
     'hyperscroll_custom_profile': 'image', 'hyperscroll_custom_profile_save': 'image',
     'button_mapping': 'buttons',
 }
+
+
+def factory_key(button):
+    """HID key of a button on the 12-button side plate: 1-9, 0, - and ="""
+    if not 0x40 <= button <= 0x4b:
+        return None
+    return (0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E)[button - 0x40]
 
 
 class DeviceError(Exception):
@@ -230,7 +238,12 @@ class HidrawMouse(Mouse):
 
 
 class DemoMouse(Mouse):
-    """Emulated mouse, behaves like the captures and like the Basilisk V3 for the rest"""
+    """
+    Emulated mouse, behaves like the captures and like the logs of a real one
+
+    How the real one chooses the layer it reads is not known. This one answers
+    with the layer written last.
+    """
     product_id = 0x00A8
 
     def __init__(self):
@@ -241,10 +254,10 @@ class DemoMouse(Mouse):
         self.blocks = {self._slot(command): command.arguments for command in naga.image_commands(image)}
         self.mode = 0
         self.map = {}
-        for number in range(12):
-            key = 0x1E + number if number < 10 else (0x2D, 0x2E)[number - 10]
+        self.last_layer = {}
+        for button in range(0x40, 0x4c):
             for layer in (naga.NORMAL, naga.HYPERSHIFT):
-                self.map[0x40 + number, layer] = bytes((naga.FUNCTION_KEYBOARD, 2, 0, key, 0, 0, 0))
+                self.map[button, layer] = bytes((naga.FUNCTION_KEYBOARD, 2, 0, factory_key(button), 0, 0, 0))
         self.queue = []
 
     @staticmethod
@@ -273,14 +286,19 @@ class DemoMouse(Mouse):
             self.position, self.profiles = arguments[1], naga.parse_stages(bytes(arguments))
             self._stage_event()
         elif key in ((0x15, 0x89), (0x15, 0x83), (0x15, 0x84)) and self._slot(command) in self.blocks:
-            arguments[:] = self.blocks[self._slot(command)]
+            block = self.blocks[self._slot(command)]
+            if key == (0x15, 0x84):
+                block = arguments[:7] + block[7:7 + 8 * arguments[6]].ljust(naga.BLOCK_SIZE - 7, b'\0')
+            arguments[:] = block
         elif key in ((0x15, 0x09), (0x15, 0x03), (0x15, 0x04)):
             self.blocks[self._slot(command)] = command.arguments
             if command.command_id == 0x04 and arguments[2] == 3:
                 self._stage_event()
         elif key == (0x02, 0x0c):
             self.map[arguments[1], arguments[2]] = bytes(arguments[3:])
+            self.last_layer[arguments[1]] = arguments[2]
         elif key == (0x02, 0x8c) and (arguments[1], arguments[2]) in self.map:
+            arguments[2] = self.last_layer.get(arguments[1], naga.NORMAL)
             arguments[3:] = self.map[arguments[1], arguments[2]]
         elif key == (0x00, 0x04):
             self.mode = arguments[0]
@@ -399,8 +417,10 @@ class Session:
         self.checks = []
         self.backup = {'position': None, 'profiles': None, 'image': None, 'buttons': [], 'device_mode': None}
         self.onboard_profile = 1
+        self.curves_readable = False
         self.info = {}
         self.changed = set()
+        self.changed_buttons = set()
         stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
         self.report_path = os.path.abspath(f'naga-v2-pro-test-{stamp}.json')
 
@@ -412,8 +432,8 @@ class Session:
         self.transaction = self.transaction % 0x1e + 1
         packet = naga.packet(self.transaction, command)
         shown = command.arguments.hex(' ')
-        while shown.endswith(' 00 00 00 00'):
-            shown = shown[:-12]
+        if len(command.arguments) > 10:
+            shown = command.arguments.rstrip(b'\0').ljust(7, b'\0').hex(' ')
         shown = shown if len(shown) <= 72 else shown[:69] + '...'
         if not quiet:
             self.terminal.print(f'  -> {command.command_class:02x}:{command.command_id:02x}  {shown}' + (f'   {note}' if note else ''), 'dim')
@@ -433,9 +453,15 @@ class Session:
         return response[8:8 + max(response[5], len(command.arguments))]
 
     def write(self, command, note=''):
-        self.changed.add(SECTIONS[command[:2]])
+        self.mark_changed(command[:2], command.arguments)
         self.mouse.drain()
         return self.command(command, note)
+
+    def mark_changed(self, what, value=b''):
+        """Remember what has to be restored"""
+        self.changed.add(SECTIONS[what])
+        if SECTIONS[what] == 'buttons':
+            self.changed_buttons.add((value[1], value[2]))
 
     def check(self, passed, text):
         """Something the script can check without the user"""
@@ -533,16 +559,37 @@ class Session:
             raise DeviceError(f'позиция {position} вне списка {profiles}')
         return position, profiles
 
-    def read_image(self, quiet=False):
-        """Read the custom profile like the driver does"""
-        blocks = [bytes(naga.BLOCK_SIZE)] * len(naga.IMAGE_COMMANDS)
-        for index in (0, 1):
-            blocks[index] = bytes(self.command(naga.read_block(index), 'Custom', quiet=quiet))
-        for index in naga.used_blocks(b''.join(blocks))[2:]:
-            blocks[index] = bytes(self.command(naga.read_block(index), 'Custom', quiet=quiet))
-        image = b''.join(blocks)
-        naga.parse_custom_image(image)
-        return image
+    def show(self, command, note=''):
+        """Send a read command and print the whole answer"""
+        try:
+            arguments = self.command(command, note, required=False)
+        except DeviceError as error:
+            self.terminal.print(f'  <- {error}')
+            return None
+        if arguments is None:
+            return None
+        text = arguments.hex(' ') if len(arguments) <= 10 else arguments.rstrip(b'\0').ljust(7, b'\0').hex(' ')
+        self.terminal.print(f'  <- {text}')
+        return bytes(arguments)
+
+    def read_head(self, quiet=False):
+        """Read the settings and the header of the custom profile"""
+        return b''.join(bytes(self.command(naga.read_block(index), 'Custom', quiet=quiet)) for index in (0, 1))
+
+    def read_image(self, quiet=False, head=None):
+        """Read the whole custom profile"""
+        image = bytearray((head or self.read_head(quiet)).ljust(naga.IMAGE_SIZE, b'\0'))
+        for index in naga.used_blocks(image)[2:]:
+            command = naga.read_block(index, naga.block_points(image, index))
+            image[index * naga.BLOCK_SIZE:(index + 1) * naga.BLOCK_SIZE] = self.command(command, 'Custom, кривая', quiet=quiet)
+        naga.parse_custom_image(bytes(image))
+        return bytes(image)
+
+    def image_matches(self, image):
+        """Compare what the mouse has with an image, as far as it can be read"""
+        if self.curves_readable:
+            return self.read_image(quiet=True) == image
+        return self.read_head(quiet=True) == image[:2 * naga.BLOCK_SIZE]
 
     def write_image(self, image, note='Custom', blocks=None):
         for index, command in zip(naga.used_blocks(image), naga.image_commands(image)):
@@ -553,9 +600,46 @@ class Session:
         arguments = self.command(naga.get_button(button, layer, self.onboard_profile), quiet=quiet, required=required)
         if arguments is None:
             return None
-        if arguments[1] != button or arguments[2] != layer:
+        if arguments[1] != button:
             raise DeviceError(f'в ответе другая кнопка: {arguments.hex(" ")}')
+        # The answer can be about the other layer, look at byte 2
         return bytes(arguments[:10])
+
+    def read_layers(self, button, quiet=False):
+        """Get {layer: mapping} of a button, only with the layers the mouse tells"""
+        layers = {}
+        for layer in (naga.NORMAL, naga.HYPERSHIFT):
+            mapping = self.read_button(button, layer, quiet=quiet, required=False)
+            if mapping is not None:
+                layers[mapping[2]] = mapping
+        return layers
+
+    def allow_buttons(self, needed):
+        """
+        Make sure that the mappings a stage changes can be restored
+
+        :param needed: List of (button, layer)
+        """
+        known = {tuple(bytes.fromhex(mapping)[1:3]) for mapping in self.backup['buttons']}
+        added = []
+        for button, layer in needed:
+            if (button, layer) in known or self.force:
+                continue
+            name = f'{"слой Hypershift" if layer else "обычный слой"} кнопки 0x{button:02x}'
+            key = factory_key(button)
+            if key is None:
+                self.terminal.print(f'  x {name} мышь не отдаёт, а заводской бинд этой кнопки неизвестен', 'bad')
+                return False
+            self.terminal.print()
+            self.terminal.print(f'Мышь не говорит, что сейчас назначено на {name}.')
+            answer = self.terminal.ask(f'После теста поставить туда заводскую клавишу {key_name(key)}? (n - пропустить этап)')
+            if answer == 'q':
+                raise Quit
+            if answer != 'y':
+                return False
+            added.append(naga.set_button(button, naga.key_function(key), layer, self.onboard_profile).arguments.hex())
+        self.backup['buttons'] += added
+        return True
 
     def make_backup(self):
         """Read everything the tests change"""
@@ -581,14 +665,19 @@ class Session:
         except (DeviceError, ValueError) as error:
             self.terminal.print(f'  x список режимов не читается: {error}', 'bad')
         try:
-            self.backup['image'] = self.read_image().hex()
+            head = self.read_head()
+            try:
+                self.backup['image'] = self.read_image(head=head).hex()
+                self.curves_readable = True
+            except (DeviceError, ValueError) as error:
+                self.backup['image'] = naga.image_from_settings(head[:naga.BLOCK_SIZE]).hex()
+                self.terminal.print(f'  . кривые Custom не читаются ({error}), для возврата соберу их из ползунков Synapse')
         except (DeviceError, ValueError) as error:
             self.terminal.print(f'  x Custom не читается: {error}', 'bad')
         try:
-            self.backup['buttons'] = [self.read_button(button, layer).hex()
-                                      for button in (self.button, self.shift_button) for layer in (naga.NORMAL, naga.HYPERSHIFT)]
+            for button in (self.button, self.shift_button):
+                self.backup['buttons'] += [mapping.hex() for mapping in self.read_layers(button).values()]
         except (DeviceError, ValueError) as error:
-            self.backup['buttons'] = []
             self.terminal.print(f'  x бинды не читаются: {error}', 'bad')
 
         self.terminal.print()
@@ -607,9 +696,11 @@ class Session:
         """
         if backup is None:
             backup = {key: value if key in self.changed or key == 'position' else None for key, value in self.backup.items()}
+            backup['buttons'] = [mapping for mapping in self.backup['buttons'] if tuple(bytes.fromhex(mapping)[1:3]) in self.changed_buttons]
         self.terminal.print()
         self.terminal.print('Возвращаю настройки', 'head')
         problems = []
+        unchecked = []
 
         def attempt(what, action):
             try:
@@ -621,20 +712,23 @@ class Session:
             attempt('Custom', lambda: self.write_image(bytes.fromhex(backup['image'])))
         if backup['profiles']:
             attempt('режимы', lambda: self.write(naga.set_stages(backup['profiles'], backup['position']), 'режимы'))
-        for mapping in backup['buttons'] or []:
+        # The normal layer goes last, in case that only the last one is kept
+        for mapping in sorted(backup['buttons'] or [], key=lambda mapping: mapping[4:6], reverse=True):
             attempt('бинды', lambda mapping=mapping: self.write(naga.Command(0x02, 0x0c, bytes.fromhex(mapping)), 'бинд'))
         if backup['device_mode'] is not None:
             attempt('режим устройства', lambda: self.write(naga.Command(0x00, 0x04, bytes((backup['device_mode'], 0))), 'режим устройства'))
 
         def compare():
-            if backup['image'] and self.read_image(quiet=True).hex() != backup['image']:
+            if backup['image'] and not self.image_matches(bytes.fromhex(backup['image'])):
                 problems.append('Custom после записи отличается от копии')
             if backup['profiles'] and self.read_stages(quiet=True) != (backup['position'], backup['profiles']):
                 problems.append('режимы после записи отличаются от копии')
             for mapping in backup['buttons'] or []:
                 wanted = bytes.fromhex(mapping)
-                current = self.command(naga.Command(0x02, 0x8c, wanted[:3].ljust(10, b'\0')), quiet=True)
-                if bytes(current[:10]) != wanted:
+                current = self.command(naga.Command(0x02, 0x8c, wanted[:3].ljust(10, b'\0')), quiet=True, required=False)
+                if current is None or current[2] != wanted[2]:
+                    unchecked.append(f'0x{wanted[1]:02x} {"Hypershift" if wanted[2] else "обычный слой"}')
+                elif bytes(current[:10]) != wanted:
                     problems.append(f'бинд кнопки 0x{wanted[1]:02x} отличается от копии')
 
         attempt('проверка', compare)
@@ -642,7 +736,10 @@ class Session:
             self.terminal.print(f'  x {problem}', 'bad')
         if not problems:
             self.changed.clear()
-            self.terminal.print('  + всё вернулось и проверено чтением', 'ok')
+            self.changed_buttons.clear()
+            self.terminal.print('  + всё записано обратно, прочитанное совпадает с копией', 'ok')
+            if unchecked:
+                self.terminal.print(f'  . записано, но мышь не даёт прочитать: {", ".join(unchecked)}')
         return not problems
 
     def save_report(self):
@@ -717,14 +814,14 @@ def stage_position(session):
 
 def stage_cycle(session):
     def action():
-        session.write(naga.set_stages([1, 2], 1), 'только Standard и Distinct')
+        session.write(naga.set_stages([1, 5], 1), 'только Standard и Smooth')
         session.stage_event()
         events = session.collect('Нажми 4 раза кнопку режима под колесом', ('cycle', 4),
                                  lambda events: sum(kind == 'stage' for kind, _ in events) >= 4)
         seen = [value[1] for kind, value in events if kind == 'stage']
         session.note('режимы по нажатиям: ' + (' -> '.join(naga.PROFILE_NAMES.get(profile, str(profile)) for profile in seen) or 'событий нет'))
-        session.check(len(seen) >= 2 and set(seen) == {1, 2}, 'переключались только включённые режимы')
-    session.test('cycle', 'Кнопка под колесом перебирает только включённые режимы', action, 'Колесо чередовалось: обычные шаги <-> тугие?')
+        session.check(len(seen) >= 2 and set(seen) == {1, 5}, 'переключались только включённые режимы')
+    session.test('cycle', 'Кнопка под колесом перебирает только включённые режимы', action, 'Колесо чередовалось: с шагами <-> без шагов?')
     all_modes(session)
 
 
@@ -735,7 +832,7 @@ def custom_test(session, name, title, question, image, turn=None, blocks=None, o
         session.write_image(image, blocks=blocks)
         expect_stage(session, naga.CUSTOM, naga.CUSTOM)
         if session.backup['image'] and blocks is None:
-            session.check(session.read_image(quiet=True) == image, 'мышь вернула при чтении то же самое')
+            session.check(session.image_matches(image), 'мышь вернула при чтении то же самое' + ('' if session.curves_readable else ' (кроме кривых, они не читаются)'))
         if turn:
             events = session.collect('Медленно сделай колесом ровно один оборот от себя', ('turn',), seconds=30)
             ticks = [value for kind, value in events if kind == 'wheel']
@@ -767,28 +864,51 @@ def stage_research(session):
                 naga.custom_image(8, 100), blocks=(1, 2, 3, 4, 5, 6), observe=True)
 
 
+def stage_probe(session):
+    """Try how the mouse wants to be asked, only with read commands"""
+    def curves():
+        head = session.read_head(quiet=True)
+        session.show(naga.read_block(0), 'ползунки')
+        session.show(naga.read_block(1), 'заголовок')
+        for index in (2, 6):
+            for points in (0, naga.block_points(head, index)):
+                session.show(naga.read_block(index, points), f'кривая {naga.IMAGE_SELECTORS[index][2]}, просим точек: {points}')
+        try:
+            session.read_image(quiet=True, head=head)
+            session.note('кривые читаются, если указать число точек')
+        except (DeviceError, ValueError) as error:
+            session.note(f'кривые не читаются: {error}')
+    session.test('probe-curves', 'Чтение Custom', curves, observe=True)
+
+    def buttons():
+        for button in (0x01, session.button, session.shift_button):
+            for profile in (session.onboard_profile, 0):
+                for layer in (naga.NORMAL, naga.HYPERSHIFT):
+                    session.show(naga.get_button(button, layer, profile), f'кнопка 0x{button:02x}, профиль {profile}, слой {layer}')
+    session.test('probe-buttons', 'Чтение биндов', buttons, observe=True)
+
+
 def stage_buttons(session):
     def action():
         found = []
         empty = timeouts = 0
         for button in range(0x01, 0x80):
             try:
-                normal = session.read_button(button, naga.NORMAL, quiet=True, required=False)
+                layers = session.read_layers(button, quiet=True)
                 timeouts = 0
             except DeviceError:
                 timeouts += 1
                 if timeouts == 3:
                     raise
                 continue
-            if normal is None:
+            if not layers:
                 continue
-            shifted = session.read_button(button, naga.HYPERSHIFT, quiet=True, required=False)
             found.append(button)
-            if not any(normal[3:]) and not (shifted and any(shifted[3:])):
+            if not any(any(mapping[3:]) for mapping in layers.values()):
                 empty += 1
                 continue
-            session.note(f'0x{button:02x}: {describe(naga.parse_button(normal))} | Hypershift: '
-                         + (describe(naga.parse_button(shifted)) if shifted else 'не читается'))
+            session.note(f'0x{button:02x}: ' + ' | '.join(f'{"Hypershift" if layer else "обычный слой"}: {describe(naga.parse_button(mapping))}'
+                                                          for layer, mapping in sorted(layers.items())))
         if empty:
             session.note(f'ещё {empty} номеров читаются, но пустые')
         session.check(session.button in found and session.shift_button in found,
@@ -802,7 +922,13 @@ def press_test(session, name, title, prompt, question, prepare, held, expected):
         for button, layer, function in prepare:
             session.write(naga.set_button(button, function, layer, session.onboard_profile),
                           f'0x{button:02x}, {"Hypershift" if layer else "обычный слой"}: {describe(function)}')
-            session.check(naga.parse_button(session.read_button(button, layer, quiet=True)) == function, f'0x{button:02x}: мышь вернула то же самое')
+            mapping = session.read_button(button, layer, quiet=True, required=False)
+            if mapping is None:
+                session.note(f'0x{button:02x}: бинд не читается')
+            elif mapping[2] == layer:
+                session.check(naga.parse_button(mapping) == function, f'0x{button:02x}: мышь вернула то же самое')
+            else:
+                session.note(f'0x{button:02x}: при чтении мышь ответила про другой слой: {mapping.hex(" ")}')
         events = session.collect(prompt, ('press', session.button, held),
                                  lambda events: expected in events or sum(kind in ('key', 'button') and bool(value) for kind, value in events) >= 4)
         heard = [(kind, value) for kind, value in events if kind in ('key', 'button') and value]
@@ -821,6 +947,9 @@ def button_mode(session):
 
 
 def stage_bind(session):
+    if not session.allow_buttons([(session.button, naga.NORMAL)]):
+        session.skip('bind', STAGES['bind'], 'старый бинд нельзя было бы вернуть')
+        return
     button_mode(session)
     press_test(session, 'bind-key', f'Кнопка 0x{session.button:02x} -> клавиша J', 'Нажми эту боковую кнопку', 'Нажатие сработало как J, а не как раньше?',
                [(session.button, naga.NORMAL, naga.key_function(KEY_J))], None, ('key', KEY_J))
@@ -829,6 +958,9 @@ def stage_bind(session):
 
 
 def stage_hypershift(session):
+    if not session.allow_buttons([(button, layer) for button in (session.button, session.shift_button) for layer in (naga.NORMAL, naga.HYPERSHIFT)]):
+        session.skip('hypershift', STAGES['hypershift'], 'старые бинды нельзя было бы вернуть')
+        return
     button_mode(session)
     session.terminal.print()
     session.terminal.print(f'Дальше: 0x{session.shift_button:02x} - кнопка Hypershift, 0x{session.button:02x} - J, с Hypershift - K')
@@ -856,7 +988,7 @@ def stage_driver(session):
     read = mouse.read_attribute
 
     def write(name, value):
-        session.changed.add(SECTIONS[name])
+        session.mark_changed(name, bytes.fromhex(value) if name == 'button_mapping' else b'')
         session.terminal.print(f'  -> echo {value if len(value) < 40 else value[:37] + "..."} > {name}', 'dim')
         mouse.write_attribute(name, value)
 
@@ -886,13 +1018,13 @@ def stage_driver(session):
         write('button_mapping', mapping.hex())
         session.check(read('button_mapping') == mapping.hex(), 'драйвер прочитал бинд обратно')
         session.check(session.read_button(session.button, naga.HYPERSHIFT, quiet=True) == mapping, 'бинд есть в мыши')
-    if session.backup['buttons'] or session.force:
+    if session.allow_buttons([(session.button, naga.HYPERSHIFT)]):
         session.test('driver-buttons', 'Драйвер: бинд в слое Hypershift', buttons)
 
 
 REQUIRES = {
     'modes': 'profiles', 'position': 'profiles', 'cycle': 'profiles', 'custom': 'image', 'direction': 'image', 'research': 'image',
-    'bind': 'buttons', 'hypershift': 'buttons', 'driver': 'profiles',
+    'driver': 'profiles',
 }
 
 
@@ -914,7 +1046,7 @@ def summary(session):
     terminal.print('Итог', 'head')
     for result in session.results:
         line = f'  {result["status"]:4}  {result["title"]}'
-        if result['status'] == 'INFO':
+        if result['status'] == 'INFO' and result['answer']:
             line += f' - ответ: {"да" if result["answer"] == "y" else "нет"}'
         if result['comment']:
             line += f' - {result["comment"]}'
