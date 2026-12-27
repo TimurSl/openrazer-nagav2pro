@@ -151,11 +151,14 @@ struct razer_report razer_chroma_misc_set_scroll_smart_reel(bool smart_reel);
 struct razer_report razer_chroma_misc_get_scroll_smart_reel(void);
 
 struct razer_report razer_chroma_misc_get_hyperscroll_profile(void);
-struct razer_report razer_chroma_misc_set_hyperscroll_profile(unsigned char profile);
-struct razer_report razer_chroma_misc_get_hyperscroll_profile_enabled(unsigned char profile);
-struct razer_report razer_chroma_misc_set_hyperscroll_profile_enabled(unsigned char profile, unsigned char mask);
+struct razer_report razer_chroma_misc_set_hyperscroll_profile(unsigned char position);
+struct razer_report razer_chroma_misc_get_hyperscroll_profile_enabled(unsigned char position);
+struct razer_report razer_chroma_misc_set_hyperscroll_profile_enabled(unsigned char position, unsigned char mask);
 struct razer_report razer_chroma_misc_get_hyperscroll_custom_profile(unsigned char command, const unsigned char *selector, size_t selector_length);
 struct razer_report razer_chroma_misc_set_hyperscroll_custom_profile(unsigned char command, const unsigned char *profile);
+
+struct razer_report razer_chroma_misc_get_button_mapping(const unsigned char *selector);
+struct razer_report razer_chroma_misc_set_button_mapping(const unsigned char *mapping);
 
 struct razer_report razer_chroma_misc_set_hyperpolling_wireless_dongle_indicator_led_mode(unsigned char mode);
 struct razer_report razer_chroma_misc_set_hyperpolling_wireless_dongle_pair_step1(unsigned short pid);

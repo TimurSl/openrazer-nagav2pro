@@ -1552,7 +1552,10 @@ struct razer_report razer_chroma_misc_get_scroll_smart_reel(void)
 }
 
 /**
- * Get the active Naga V2 Pro hyperscroll profile.
+ * Get the active Naga V2 Pro hyperscroll stage.
+ *
+ * The device answers with the 1-based position in the enabled stage list, not
+ * with the profile ID. Both are equal only while all six stages are enabled.
  */
 struct razer_report razer_chroma_misc_get_hyperscroll_profile(void)
 {
@@ -1564,42 +1567,44 @@ struct razer_report razer_chroma_misc_get_hyperscroll_profile(void)
 }
 
 /**
- * Set the active Naga V2 Pro hyperscroll profile.
+ * Set the active Naga V2 Pro hyperscroll stage by its position in the enabled
+ * stage list.
  */
-struct razer_report razer_chroma_misc_set_hyperscroll_profile(unsigned char profile)
+struct razer_report razer_chroma_misc_set_hyperscroll_profile(unsigned char position)
 {
     struct razer_report report = get_razer_report(0x15, 0x00, 0x02);
 
     report.arguments[0] = 0x01;
-    report.arguments[1] = profile;
+    report.arguments[1] = position;
 
     return report;
 }
 
 /**
- * Get the enabled Naga V2 Pro hyperscroll profiles for an active profile.
+ * Get the enabled Naga V2 Pro hyperscroll stage list.
  */
-struct razer_report razer_chroma_misc_get_hyperscroll_profile_enabled(unsigned char profile)
+struct razer_report razer_chroma_misc_get_hyperscroll_profile_enabled(unsigned char position)
 {
     struct razer_report report = get_razer_report(0x15, 0x87, 0x09);
 
     report.arguments[0] = 0x01;
-    report.arguments[1] = profile;
+    report.arguments[1] = position;
 
     return report;
 }
 
 /**
- * Set the enabled Naga V2 Pro hyperscroll profiles.
+ * Set the enabled Naga V2 Pro hyperscroll stage list. The position selects the
+ * stage of the new list that becomes active.
  */
-struct razer_report razer_chroma_misc_set_hyperscroll_profile_enabled(unsigned char profile, unsigned char mask)
+struct razer_report razer_chroma_misc_set_hyperscroll_profile_enabled(unsigned char position, unsigned char mask)
 {
     struct razer_report report = get_razer_report(0x15, 0x07, 0x09);
     unsigned char id;
     unsigned char index = 3;
 
     report.arguments[0] = 0x01;
-    report.arguments[1] = profile;
+    report.arguments[1] = position;
 
     for (id = 1; id <= 6; id++) {
         if (mask & BIT(id - 1)) {
@@ -1632,6 +1637,39 @@ struct razer_report razer_chroma_misc_set_hyperscroll_custom_profile(unsigned ch
     struct razer_report report = get_razer_report(0x15, command, 0x50);
 
     memcpy(report.arguments, profile, 0x50);
+
+    return report;
+}
+
+/**
+ * Get the function of one button
+ *
+ * The selector is: onboard profile, button ID, layer (0 = normal, 1 = Hypershift).
+ */
+struct razer_report razer_chroma_misc_get_button_mapping(const unsigned char *selector)
+{
+    struct razer_report report = get_razer_report(0x02, 0x8c, 0x0a);
+
+    memcpy(report.arguments, selector, 3);
+
+    return report;
+}
+
+/**
+ * Set the function of one button
+ *
+ * The mapping is: onboard profile, button ID, layer (0 = normal, 1 = Hypershift),
+ * function class, data length, up to five data bytes.
+ *
+ * Status Trans Packet Proto DataSize Class CMD Args
+ * 00     10    0000   00    0a       02    0c  01400001010100000000 | BUTTON 0x40, NORMAL, LEFT CLICK
+ * 00     11    0000   00    0a       02    0c  01400101010100000000 | BUTTON 0x40, HYPERSHIFT, LEFT CLICK
+ */
+struct razer_report razer_chroma_misc_set_button_mapping(const unsigned char *mapping)
+{
+    struct razer_report report = get_razer_report(0x02, 0x0c, 0x0a);
+
+    memcpy(report.arguments, mapping, 0x0a);
 
     return report;
 }

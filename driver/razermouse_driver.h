@@ -133,7 +133,13 @@
 #define RAZER_VIPER_MOUSE_RECEIVER_WAIT_US 59900
 
 #define RAZER_MOUSE_MAX_DPI_STAGES 5
+#define RAZER_HYPERSCROLL_PROFILES 6
 #define RAZER_HYPERSCROLL_CUSTOM_PROFILE_SIZE 560
+#define RAZER_HYPERSCROLL_CUSTOM_BLOCK_SIZE 80
+#define RAZER_HYPERSCROLL_CUSTOM_BLOCK_POINTS 8
+
+#define RAZER_BUTTON_SELECTOR_SIZE 3
+#define RAZER_BUTTON_MAPPING_SIZE 10
 
 struct razer_mouse_device {
     struct hid_device *hdev;
@@ -174,6 +180,9 @@ struct razer_mouse_device {
         unsigned char custom_profile[RAZER_HYPERSCROLL_CUSTOM_PROFILE_SIZE];
         bool custom_profile_valid;
     } hyperscroll;
+
+    // Button read back through button_mapping: onboard profile, button, layer
+    unsigned char button_selector[RAZER_BUTTON_SELECTOR_SIZE];
 };
 
 // Mamba Key Location
