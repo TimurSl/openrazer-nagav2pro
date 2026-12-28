@@ -7,8 +7,9 @@ This module only builds and parses bytes, it doesn't talk to the device and has
 no dependencies. The commands which write come from Synapse USB captures. What
 the mouse answers when settings are read was tested on firmware 1.03:
 
-- 0x15/0x84 returns as many curve points as the request asks for. It can't read
-  the speed curve, the answer has points of the force curves instead.
+- 0x15/0x84 returns as many curve points as the request asks for. It ignores the
+  curve number: the points of the second curve seem to follow the ones of the
+  first, and the speed curve can't be read.
 - 0x15/0x83 always returns half a step as the peak of a flat curve.
 - 0x15/0x89 returns the settings Synapse saved, not the ones written last.
 - 0x02/0x8C returns the function of the requested layer, but byte 2 is the layer
@@ -331,6 +332,17 @@ def block_points(image: bytes, index: int) -> int:
     return max(0, min(POINTS_PER_BLOCK, _point_counts(image)[number] - offset))
 
 
+def read_points(offset: int, points: int) -> Command:
+    """
+    Read up to eight force curve points
+
+    :param offset: First point, the second curve starts after the first one
+    :param points: Number of points
+    """
+    selector = struct.pack('>BBBHH', 0x01, CUSTOM, 0x01, offset, points)
+    return Command(0x15, 0x84, selector.ljust(BLOCK_SIZE, b'\0'))
+
+
 def read_block(index: int, points: int = 0) -> Command:
     """
     Read one of the seven blocks of a custom profile image
@@ -482,8 +494,6 @@ def hypershift_function() -> ButtonFunction:
 def scroll_mode_function() -> ButtonFunction:
     """
     Go to the next HyperScroll stage, what the button below the wheel (0x6d) does
-
-    This was read from the mouse and not tried on other buttons yet.
     """
     return ButtonFunction(FUNCTION_SCROLL_MODE, b'\x04')
 
