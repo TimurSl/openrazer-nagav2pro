@@ -21,6 +21,7 @@
 import argparse
 import contextlib
 import datetime
+import errno
 import glob
 import json
 import os
@@ -56,9 +57,11 @@ STAGES = {
     'hypershift': 'Hypershift',
     'driver': 'Драйвер razermouse из этого репозитория',
     'listen': 'Прослушка: всё, что присылает мышь (ничего не меняет)',
+    'pr2956': 'OpenRazer PR #2956, HyperScroll (нужен модуль razermouse из этого PR)',
+    'pr2962': 'OpenRazer PR #2962, бинды кнопок (нужен модуль razermouse из этого PR)',
 }
 # Only on request
-EXTRA_STAGES = ('listen',)
+EXTRA_STAGES = ('listen', 'pr2956', 'pr2962')
 
 MODE_FEEL = {
     naga.STANDARD: 'обычные шаги',
@@ -88,6 +91,8 @@ SECTIONS = {
     'hyperscroll_profile': 'profiles', 'hyperscroll_profile_enabled': 'profiles',
     'hyperscroll_custom_profile': 'image', 'hyperscroll_custom_profile_save': 'image',
     'button_mapping': 'buttons',
+    # Pull requests of OpenRazer
+    'scroll_profile': 'profiles', 'scroll_profiles_enabled': 'profiles', 'scroll_custom_profile': 'image', 'button_action': 'buttons',
 }
 
 
@@ -184,7 +189,7 @@ class Mouse:
         """Check for a sysfs file of the razermouse driver"""
         return False
 
-    def read_attribute(self, name):
+    def read_attribute(self, name, binary=False):
         raise NotImplementedError
 
     def write_attribute(self, name, value):
@@ -289,13 +294,15 @@ class HidrawMouse(Mouse):
     def has_attribute(self, name):
         return os.path.exists(os.path.join(self.sysfs, name))
 
-    def read_attribute(self, name):
-        with open(os.path.join(self.sysfs, name), encoding='ascii') as file:
-            return file.read().strip()
+    def read_attribute(self, name, binary=False):
+        with open(os.path.join(self.sysfs, name), 'rb') as file:
+            value = file.read()
+        return value if binary else value.decode('ascii').strip()
 
     def write_attribute(self, name, value):
-        with open(os.path.join(self.sysfs, name), 'w', encoding='ascii') as file:
-            file.write(value)
+        # The driver has to get everything in one write
+        with open(os.path.join(self.sysfs, name), 'wb', buffering=0) as file:
+            file.write(value if isinstance(value, bytes) else value.encode('ascii'))
 
 
 class DemoMouse(Mouse):
@@ -813,6 +820,32 @@ class Session:
         self.save_report()
         self.terminal.print(f'Копия настроек и отчёт: {self.report_path}')
 
+    def remember_buttons(self, needed):
+        """Add mappings to the backup, a list of (button, layer)"""
+        known = {tuple(bytes.fromhex(mapping)[1:3]) for mapping in self.backup['buttons']}
+        for button, layer in needed:
+            if (button, layer) not in known:
+                self.backup['buttons'].append(self.read_button(button, layer, quiet=True).hex())
+        self.save_report()
+
+    def write_attribute(self, name, value):
+        """Write a sysfs file of the driver: text or bytes"""
+        data = value if isinstance(value, bytes) else bytes.fromhex(value) if name == 'button_mapping' else b''
+        self.mark_changed(name, data)
+        text = value.hex(' ') if isinstance(value, bytes) else value
+        self.terminal.print(f'  -> {name}: {text if len(text) < 60 else text[:57] + "..."}', 'dim')
+        self.mouse.write_attribute(name, value)
+        self.log.append({'time': round(time.monotonic() - self.start, 3), 'attribute': name, 'written': text})
+
+    def check_refused(self, name, value, text):
+        """The driver has to answer EINVAL"""
+        try:
+            self.write_attribute(name, value)
+        except OSError as error:
+            self.check(error.errno == errno.EINVAL, f'{text}: {"отказ, как и надо" if error.errno == errno.EINVAL else error}')
+        else:
+            self.check(False, f'{text}: драйвер это принял')
+
     def remove_leftovers(self):
         """
         Look for the temporary keys of a calibration which didn't get to restore them
@@ -1290,11 +1323,7 @@ def stage_driver(session):
         session.skip('driver', title, 'загружен старый драйвер, без button_mapping')
         return
     read = mouse.read_attribute
-
-    def write(name, value):
-        session.mark_changed(name, bytes.fromhex(value) if name == 'button_mapping' else b'')
-        session.terminal.print(f'  -> echo {value if len(value) < 40 else value[:37] + "..."} > {name}', 'dim')
-        mouse.write_attribute(name, value)
+    write = session.write_attribute
 
     def modes():
         write('hyperscroll_profile_enabled', '63')
@@ -1327,9 +1356,144 @@ def stage_driver(session):
         session.test('driver-buttons', 'Драйвер: бинд в слое Hypershift', buttons)
 
 
+def stage_pr2956(session):
+    """The sysfs files of https://github.com/openrazer/openrazer/pull/2956, checked against the mouse itself"""
+    read, write = session.mouse.read_attribute, session.write_attribute
+    if not session.mouse.has_attribute('scroll_profiles_enabled'):
+        session.skip('pr2956', STAGES['pr2956'], 'этот модуль не загружен')
+        return
+
+    def profiles():
+        write('scroll_profiles_enabled', '63')
+        wrong = []
+        for profile in naga.PROFILE_NAMES:
+            write('scroll_profile', str(profile))
+            if session.read_stages(quiet=True)[0] != profile or read('scroll_profile') != str(profile):
+                wrong.append(naga.PROFILE_NAMES[profile])
+        session.check(not wrong, 'мышь включила все 6 режимов' if not wrong else f'не включились: {", ".join(wrong)}')
+        write('scroll_profiles_enabled', '61')
+        session.check(session.read_stages(quiet=True) == (5, [1, 3, 4, 5, 6]) and read('scroll_profiles_enabled') == '61', 'Distinct убран из списка')
+        session.check_refused('scroll_profile', '2', 'включить выключенный режим')
+        session.check_refused('scroll_profiles_enabled', '0', 'пустой список')
+        write('scroll_profiles_enabled', '63')
+        write('scroll_profile', '3')
+    session.test('pr2956-profiles', 'PR #2956: режимы и список', profiles, 'Сейчас мелкие частые шаги (Ultra-fine)?')
+
+    def pack(up, down, speed):
+        return bytes((len(up), len(down), len(speed))) + b''.join(struct.pack('<2f', *point) for point in (*up, *down, *speed))
+
+    def custom(image):
+        def action():
+            write('scroll_custom_profile', pack(*naga.parse_custom_image(image).curves))
+            write('scroll_profile', '6')
+            problems = session.image_problems(image)
+            session.check(not problems, 'мышь получила кривую' if not problems else f'не совпало: {", ".join(problems)}')
+        return action
+
+    def refused():
+        up, down, speed = naga.parse_custom_image(naga.custom_image(24, 50)).curves
+        before = session.read_curve(session.read_head(quiet=True), quiet=True)
+        session.check_refused('scroll_custom_profile', pack([(x, 0.21) for x, _ in up], down, speed), 'сила больше 0.2')
+        session.check_refused('scroll_custom_profile', pack(up[::-1], down, speed), 'точки в обратном порядке')
+        session.check_refused('scroll_custom_profile', pack([(x * 4, y) for x, y in up], down, speed), 'шаг больше 45 градусов')
+        session.check_refused('scroll_custom_profile', pack(up, down, speed)[:-1], 'не хватает байта')
+        session.check(session.read_curve(session.read_head(quiet=True), quiet=True) == before, 'кривая в мыши не изменилась')
+
+    if session.backup['image'] or session.force:
+        session.test('pr2956-long', 'PR #2956: длинная кривая, 14 точек', custom(naga.custom_image(46, 37, LONG_CURVE, samples=LONG_SAMPLES)))
+        session.test('pr2956-custom', 'PR #2956: вверх натяжение 100, вниз 0', custom(naga.custom_image(24, (100, 0))),
+                     'Туго крутится ОТ себя (вверх), а К себе (вниз) - свободно?')
+        session.test('pr2956-refused', 'PR #2956: неправильные кривые', refused)
+
+    def acceleration():
+        before = read('scroll_acceleration')
+        try:
+            for value in ('1', '0'):
+                session.mouse.write_attribute('scroll_acceleration', value)
+                session.check(read('scroll_acceleration') == value, f'scroll_acceleration = {value}')
+        finally:
+            session.mouse.write_attribute('scroll_acceleration', before)
+    session.test('pr2956-acceleration', 'PR #2956: ускорение прокрутки', acceleration)
+
+
+def stage_pr2962(session):
+    """The bindings of https://github.com/openrazer/openrazer/pull/2962, without the macros"""
+    mouse, profile = session.mouse, session.onboard_profile
+    if not mouse.has_attribute('button_action'):
+        session.skip('pr2962', STAGES['pr2962'], 'этот модуль не загружен')
+        return
+    plate = session.terminal.choose('Какая боковая панель стоит, сколько на ней кнопок?', list(SIDE_PLATES))
+    buttons = SIDE_PLATES[plate]
+
+    def read(button, layer):
+        mouse.write_attribute('button_action', bytes((profile, button, layer)))
+        return mouse.read_attribute('button_action', binary=True)
+
+    def side_plate():
+        value, expected = mouse.read_attribute('side_plate'), {'2': '1', '12': '3', '6': '4'}[plate]
+        session.check(value == expected, f'side_plate = {value} (ожидалось {expected})')
+    session.test('pr2962-plate', f'PR #2962: драйвер узнаёт панель на {plate} кнопок', side_plate)
+
+    def table():
+        wrong = []
+        for button in naga.BUTTONS.values():
+            for layer in (naga.NORMAL, naga.HYPERSHIFT):
+                action = read(button, layer)
+                # Byte 2 isn't the requested layer
+                if len(action) != 10 or action[:2] != bytes((profile, button)) or action[3:] != session.read_button(button, layer, quiet=True)[3:]:
+                    wrong.append(f'0x{button:02x}/{layer}')
+        session.check(not wrong, f'бинды {len(naga.BUTTONS)} кнопок в обоих слоях прочитаны верно' if not wrong else f'не совпали с мышью: {", ".join(wrong)}')
+    session.test('pr2962-read', 'PR #2962: чтение биндов', table)
+
+    def bind(button, layer, action):
+        session.write_attribute('button_action', bytes((profile, button, layer)) + action)
+        wanted = naga.Command(0x02, 0x0c, bytes((profile, button, layer)) + action.ljust(7, b'\0')).arguments
+        if session.read_button(button, layer, quiet=True) != wanted:
+            session.check(False, f'0x{button:02x}: в мыши другой бинд')
+
+    def restore():
+        with uninterrupted(session.terminal):
+            failed = session.restore_buttons()
+        session.check(not failed, 'старые бинды вернулись' if not failed else 'не вернулись бинды: ' + ', '.join(f'0x{button:02x}' for button in failed))
+
+    def press():
+        session.remember_buttons([(button, naga.NORMAL) for _, button in buttons])
+        button_mode(session)
+        wrong = []
+        try:
+            for _, button in buttons:
+                bind(button, naga.NORMAL, bytes((0x02, 0x02, 0, CALIBRATION_KEYS[button])))
+            for name, button in buttons:
+                key = CALIBRATION_KEYS[button]
+                events = session.collect(f'{name}: нажми один раз', ('press', button, None), lambda events: any(kind == 'key' for kind, _ in events), 60, 'не работает')
+                keys = [value for kind, value in events if kind == 'key']
+                if keys != [key]:
+                    wrong.append(f'{name}: {", ".join(map(key_name, keys)) or "ничего"} вместо {key_name(key)}')
+        finally:
+            restore()
+        session.check(not wrong, f'все кнопки панели ({len(buttons)}) печатают новую букву' if not wrong else '; '.join(wrong))
+    session.test('pr2962-press', 'PR #2962: бинд каждой кнопки панели', press)
+
+    def hypershift():
+        (name, button), (held_name, held) = buttons[:2]
+        session.remember_buttons([(button, naga.HYPERSHIFT), (button, naga.NORMAL), (held, naga.NORMAL)])
+        button_mode(session)
+        try:
+            bind(button, naga.NORMAL, bytes((0x02, 0x02, 0, KEY_J)))
+            bind(button, naga.HYPERSHIFT, bytes((0x02, 0x02, 0, KEY_K)))
+            bind(held, naga.NORMAL, bytes((0x0c, 0x01, 0x01)))
+            for prompt, hold, key in ((f'Держи «{held_name}» и нажми «{name}»', held, KEY_K), (f'Отпусти всё и нажми «{name}»', None, KEY_J)):
+                events = session.collect(prompt, ('press', button, hold), lambda events: any(kind == 'key' for kind, _ in events))
+                keys = [value for kind, value in events if kind == 'key']
+                session.check(keys == [key], f'пришло: {", ".join(map(key_name, keys)) or "ничего"} (ожидалось {key_name(key)})')
+        finally:
+            restore()
+    session.test('pr2962-hypershift', 'PR #2962: слой Hypershift', hypershift)
+
+
 REQUIRES = {
     'modes': 'profiles', 'position': 'profiles', 'cycle': 'profiles', 'custom': 'image', 'direction': 'image', 'research': 'image',
-    'calibrate': 'buttons', 'driver': 'profiles',
+    'calibrate': 'buttons', 'driver': 'profiles', 'pr2956': 'profiles', 'pr2962': 'buttons',
 }
 
 
