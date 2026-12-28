@@ -4,10 +4,15 @@
 Protocol of the Razer Naga V2 Pro HyperScroll Pro wheel and button mappings
 
 This module only builds and parses bytes, it doesn't talk to the device and has
-no dependencies. Everything about command class 0x15 and about writing button
-mappings with 0x02/0x0C comes from Synapse 4 USB captures. The function classes
-other than "mouse", and reading the settings back, follow the conventions of
-other Razer mice and are marked as such.
+no dependencies. The commands which write come from Synapse USB captures. What
+the mouse answers when settings are read was tested on firmware 1.03:
+
+- 0x15/0x84 returns as many curve points as the request asks for. It can't read
+  the speed curve, the answer has points of the force curves instead.
+- 0x15/0x83 always returns half a step as the peak of a flat curve.
+- 0x15/0x89 returns the settings Synapse saved, not the ones written last.
+- 0x02/0x8C returns the function of the requested layer, but byte 2 is the layer
+  which was written last.
 
 Custom wheel feel
 -----------------
@@ -58,12 +63,16 @@ IMAGE_SELECTORS = (
 # Layers of a button mapping
 NORMAL, HYPERSHIFT = 0, 1
 
-# Function classes of a button mapping. FUNCTION_MOUSE is captured, the others
-# are known from the Basilisk V3.
+# Function classes of a button mapping, seen on a Naga V2 Pro
 FUNCTION_DISABLED = 0x00
 FUNCTION_MOUSE = 0x01
 FUNCTION_KEYBOARD = 0x02
 FUNCTION_HYPERSHIFT = 0x0C
+FUNCTION_SCROLL_MODE = 0x12
+
+# The buttons of the 12-button side plate are 0x40-0x4b, the six buttons 0x50-0x55
+SIDE_BUTTONS = range(0x40, 0x4c)
+SIDE_BUTTON_KEYS = (0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E)
 
 Point = tuple[float, float]
 Curve = Sequence[Point]
@@ -368,6 +377,34 @@ def image_from_settings(block: bytes) -> bytes:
     return custom_image(steps, tension, controls[0], controls[1])
 
 
+def parse_points(block: bytes) -> list[Point]:
+    """
+    Get the points out of a curve block
+    """
+    count = struct.unpack_from('>H', block, 5)[0]
+    if count > POINTS_PER_BLOCK:
+        raise ValueError("a curve block has at most eight points")
+    return [struct.unpack_from('<2f', block, 7 + 8 * index) for index in range(count)]
+
+
+def image_from_curves(settings: bytes, curve: Curve, other_curve: Curve, speed_curve: Curve = SPEED_CURVE_DEFAULT) -> bytes:
+    """
+    Build a custom profile image from (degrees, force) points
+
+    :param settings: First block of the image, Synapse shows it
+    """
+    header = bytes((0x01, CUSTOM, 0x01, 0x01))
+    for points in (curve, other_curve):
+        header += struct.pack('<2f', 0, max(points, key=lambda point: point[1])[0])
+    header += struct.pack('>3H', len(curve), len(other_curve), len(speed_curve))
+
+    image = settings[:BLOCK_SIZE] + header.ljust(BLOCK_SIZE, b'\0')
+    for number, points in ((1, curve), (2, other_curve)):
+        image += _curve_block(number, 0, points[:POINTS_PER_BLOCK])
+        image += _curve_block(number, POINTS_PER_BLOCK, points[POINTS_PER_BLOCK:])
+    return image + _curve_block(3, 0, speed_curve)
+
+
 def parse_custom_image(image: bytes) -> CustomProfile:
     """
     Parse a custom profile image and check that it is consistent
@@ -393,10 +430,10 @@ def parse_custom_image(image: bytes) -> CustomProfile:
         if len(points) != counts[number - 1]:
             raise ValueError(f"curve {number} has a wrong number of points")
         # An answer without data must not pass as a curve
-        if number < 3 and abs(points[-1][0] - 360 / steps[number - 1]) > 0.01:
+        if number < 3 and not 360 / STEPS_MAX - 0.01 <= points[-1][0] <= 360 / STEPS_MIN + 0.01:
             raise ValueError(f"curve {number} doesn't span one step")
-        if number == 3 and len(points) > 1 and points[0][0] >= points[-1][0]:
-            raise ValueError("the speed curve is empty")
+        if number == 3 and any(left[0] >= right[0] for left, right in zip(points, points[1:])):
+            raise ValueError("the speed curve isn't one")
         curves.append(points)
 
     return CustomProfile(steps, tension, controls, (curves[0], curves[1], curves[2]))
@@ -406,9 +443,16 @@ def with_tension(image: bytes, tension: int) -> bytes:
     """
     Get a custom profile image with the same steps and curves but another tension
 
-    Only the first block of the image is used.
+    The shape of the curves comes from the Synapse settings in the first block.
+    If they are out of date, the steps are kept and the default curve is used.
     """
     steps, _, controls = parse_settings(image)
+    angles = [parse_points(image[index * BLOCK_SIZE:(index + 1) * BLOCK_SIZE])[-1:]
+              for index in ((3, 5)[number] if _point_counts(image)[number] > POINTS_PER_BLOCK else (2, 4)[number] for number in (0, 1))]
+    if all(angle and angle[0][0] > 0 for angle in angles):
+        current = (round(360 / angles[0][0][0]), round(360 / angles[1][0][0]))
+        if current != steps:
+            return custom_image(current, (tension, tension))
     return custom_image(steps, (tension, tension), controls[0], controls[1])
 
 
@@ -435,6 +479,15 @@ def hypershift_function() -> ButtonFunction:
     return ButtonFunction(FUNCTION_HYPERSHIFT, b'\x01')
 
 
+def scroll_mode_function() -> ButtonFunction:
+    """
+    Go to the next HyperScroll stage, what the button below the wheel (0x6d) does
+
+    This was read from the mouse and not tried on other buttons yet.
+    """
+    return ButtonFunction(FUNCTION_SCROLL_MODE, b'\x04')
+
+
 def set_button(button: int, function: ButtonFunction, layer: int = NORMAL, profile: int = 1) -> Command:
     """
     Set the function of a button in an onboard profile
@@ -455,6 +508,8 @@ def get_button(button: int, layer: int = NORMAL, profile: int = 1) -> Command:
 def parse_button(arguments: bytes) -> ButtonFunction:
     """
     Get the function out of the answer to get_button()
+
+    Don't take the layer from the answer, it is the one written last.
     """
     if len(arguments) < 10 or arguments[4] > 5:
         raise ValueError("unexpected button mapping: " + arguments.hex(' '))

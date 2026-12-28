@@ -93,6 +93,25 @@ class TestNagaV2Pro(unittest.TestCase):
             naga.parse_custom_image(bytes(image))
         self.assertEqual(naga.with_tension(bytes(image), 43), naga.custom_image(24, 43))
 
+    def test_firmware_answers(self):
+        # Read from a mouse with firmware 1.03: 16 steps, tension 55, flat curve
+        settings = bytes.fromhex('012806010110371037005f0f5f1a5f1a5f645fffff005f4a5f4a5f555f645fffff').ljust(naga.BLOCK_SIZE, b'\0')
+        curve = bytes.fromhex('01060100000002000000001904d63d0000b4411904d63d').ljust(naga.BLOCK_SIZE, b'\0')
+        points = naga.parse_points(curve)
+        image = naga.image_from_curves(settings, points, points)
+        self.assertEqual(naga.parse_custom_image(image).curves[0], points)
+        self.assertEqual(image, naga.custom_image(16, 55, ((0, 95), (15, 95), (26, 95), (26, 95), (100, 95))))
+
+        # Asked for the speed curve, it answers with points of the force curves
+        wrong = bytes.fromhex('01060300000003000000001904d63d0000b4411904d63d000000001904d63d').ljust(naga.BLOCK_SIZE, b'\0')
+        with self.assertRaises(ValueError):
+            naga.parse_custom_image(image[:6 * naga.BLOCK_SIZE] + wrong)
+
+    def test_old_settings(self):
+        # The settings block can be older than the curves, the steps in use win
+        image = naga.custom_image(24, 43)[:naga.BLOCK_SIZE] + naga.custom_image(96, 20)[naga.BLOCK_SIZE:]
+        self.assertEqual(naga.with_tension(image, 100), naga.custom_image(96, 100))
+
     def test_read_points(self):
         image = naga.custom_image(46, 37, LONG_CURVE, samples=LONG_SAMPLES)
         self.assertEqual([naga.block_points(image, index) for index in range(7)], [0, 0, 8, 6, 8, 6, 3])
