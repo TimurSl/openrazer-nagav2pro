@@ -3196,11 +3196,39 @@ static bool razer_hyperscroll_custom_block_used(const unsigned char *profile, si
 }
 
 /**
+ * Check if two custom profiles have the same first curve and point counts
+ */
+static bool razer_hyperscroll_custom_same_curve(const unsigned char *a, const unsigned char *b)
+{
+    const size_t counts = 1 * RAZER_HYPERSCROLL_CUSTOM_BLOCK_SIZE + 20;
+    size_t offset;
+    size_t index;
+
+    if (memcmp(&a[counts], &b[counts], 6) != 0)
+        return false;
+
+    for (index = 0; index < ARRAY_SIZE(hyperscroll_custom_blocks); index++) {
+        if (hyperscroll_custom_blocks[index].command != 0x04 || hyperscroll_custom_blocks[index].selector[2] != 0x01)
+            continue;
+
+        /* Eight bytes per point behind the selector and the number of points */
+        offset = index * RAZER_HYPERSCROLL_CUSTOM_BLOCK_SIZE + 7;
+        if (memcmp(&a[offset], &b[offset], razer_hyperscroll_custom_block_points(a, index) * 8) != 0)
+            return false;
+    }
+
+    return true;
+}
+
+/**
  * Read the custom profile
  *
- * The first block has the settings Synapse saved last, which can be older than
- * the curves. The device can't return the speed curve, it answers with points of
- * the force curves instead, so this is the one Synapse always uses.
+ * The device only returns the first curve (scroll up). If that is the curve which
+ * was saved last through this driver, this returns the complete saved profile.
+ *
+ * Otherwise the second curve (scroll down) is a copy of the first one, the speed
+ * curve is the one Synapse always uses, and the first block has the settings
+ * Synapse saved last, which can be older than the curves.
  */
 static int razer_get_hyperscroll_custom_profile(struct razer_mouse_device *device, unsigned char *profile)
 {
@@ -3246,8 +3274,8 @@ static int razer_get_hyperscroll_custom_profile(struct razer_mouse_device *devic
     }
 
     mutex_lock(&device->lock);
-    memcpy(device->hyperscroll.custom_profile, profile, RAZER_HYPERSCROLL_CUSTOM_PROFILE_SIZE);
-    device->hyperscroll.custom_profile_valid = true;
+    if (device->hyperscroll.custom_profile_saved && razer_hyperscroll_custom_same_curve(device->hyperscroll.custom_profile, profile))
+        memcpy(profile, device->hyperscroll.custom_profile, RAZER_HYPERSCROLL_CUSTOM_PROFILE_SIZE);
     mutex_unlock(&device->lock);
 
     return 0;
@@ -3269,6 +3297,7 @@ static ssize_t razer_attr_write_hyperscroll_custom_profile(struct device *dev, s
     mutex_lock(&device->lock);
     memcpy(device->hyperscroll.custom_profile, profile, sizeof(profile));
     device->hyperscroll.custom_profile_valid = true;
+    device->hyperscroll.custom_profile_saved = false;
     mutex_unlock(&device->lock);
 
     return count;
@@ -3325,6 +3354,11 @@ static ssize_t razer_attr_write_hyperscroll_custom_profile_save(struct device *d
         if (err)
             return err;
     }
+
+    /* Unless another profile was written in the meantime */
+    mutex_lock(&device->lock);
+    device->hyperscroll.custom_profile_saved = memcmp(profile, device->hyperscroll.custom_profile, sizeof(profile)) == 0;
+    mutex_unlock(&device->lock);
 
     return count;
 }

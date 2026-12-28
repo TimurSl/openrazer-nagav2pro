@@ -179,6 +179,8 @@ struct razer_mouse_device {
     struct {
         unsigned char custom_profile[RAZER_HYPERSCROLL_CUSTOM_PROFILE_SIZE];
         bool custom_profile_valid;
+        // The device has it, not only the driver
+        bool custom_profile_saved;
     } hyperscroll;
 
     // Button read back through button_mapping: onboard profile, button, layer
