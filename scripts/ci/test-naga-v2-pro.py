@@ -117,6 +117,40 @@ class TestNagaV2Pro(unittest.TestCase):
         self.assertEqual([naga.block_points(image, index) for index in range(7)], [0, 0, 8, 6, 8, 6, 3])
         self.assertEqual(naga.read_block(3, 6).arguments[:7].hex(), '01060100080006')
 
+    def test_missing_second_curve(self):
+        def from_driver(image, settings=None):
+            """The driver returns curve one twice if it doesn't know curve two"""
+            block = naga.BLOCK_SIZE
+            first = image[2 * block:4 * block]
+            copy = b''.join(first[start:start + 2] + b'\x02' + first[start + 3:start + block] if first[start] else bytes(block) for start in (0, block))
+            header = bytearray(image[block:2 * block])
+            header[22:24] = header[20:22]
+            return (settings or image[:block]) + bytes(header) + first + copy + image[6 * block:]
+
+        for image in (naga.custom_image(24, 43), naga.custom_image((24, 46), (100, 0)), naga.custom_image(96, 20, LONG_CURVE)):
+            # The settings fit, or the driver knew the curve
+            completed = naga.complete_image(from_driver(image))
+            self.assertEqual(naga.parse_custom_image(completed).curves, naga.parse_custom_image(image).curves)
+            self.assertEqual(naga.complete_image(image), image)
+
+        # The settings are older: mirror the curve
+        curve = ((0, 95), (30, 97), (50, 100), (60, 90), (100, 80))
+        image = naga.custom_image(24, 43, curve)
+        completed = naga.complete_image(from_driver(image, naga.custom_image(16, 55)[:naga.BLOCK_SIZE]))
+        first, second = naga.parse_custom_image(completed).curves[:2]
+        self.assertEqual(first, naga.parse_custom_image(image).curves[0])
+        self.assertEqual([force for _, force in second], [force for _, force in reversed(first)])
+        self.assertEqual((second[0][0], second[-1][0]), (0, first[-1][0]))
+
+        self.assertEqual(naga.complete_image(bytes(naga.IMAGE_SIZE)), bytes(naga.IMAGE_SIZE))
+
+    def test_button_names(self):
+        self.assertEqual([naga.button_id(name) for name in ('side12-1', 'side12-12', 'side6-1', 'side6-6', 'tilt-left', '0x6d')],
+                         [0x40, 0x4b, 0x50, 0x55, 0x34, 0x6d])
+        for name in ('side12-13', '', 'wheel'):
+            with self.assertRaises(ValueError):
+                naga.button_id(name)
+
     def test_invalid(self):
         for arguments in ((7, 50), (97, 50), (24, 101), (24, 50, ((0, 0), (100, 0)))):
             with self.assertRaises(ValueError):

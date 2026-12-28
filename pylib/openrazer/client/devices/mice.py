@@ -331,13 +331,17 @@ class RazerMouse(__RazerDevice):
         """
         Get the complete custom hyperscroll curve data
 
+        The Naga V2 Pro doesn't tell its curve for scrolling down. If it wasn't
+        saved through the driver, it is worked out from the one for scrolling up.
+
         :return: The 560-byte opaque curve data as 1120 hexadecimal characters
         :rtype: str
 
         :raises NotImplementedError: If function is not supported
         """
         if self.has('hyperscroll_custom_profile'):
-            return str(self._dbus_interfaces['scroll'].getHyperscrollCustomProfile())
+            profile = bytes.fromhex(str(self._dbus_interfaces['scroll'].getHyperscrollCustomProfile()))
+            return _naga_v2_pro.complete_image(profile).hex()
         else:
             raise NotImplementedError()
 

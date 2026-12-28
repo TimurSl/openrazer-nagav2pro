@@ -7,9 +7,8 @@ This module only builds and parses bytes, it doesn't talk to the device and has
 no dependencies. The commands which write come from Synapse USB captures. What
 the mouse answers when settings are read was tested on firmware 1.03:
 
-- 0x15/0x84 returns as many curve points as the request asks for. It ignores the
-  curve number: the points of the second curve seem to follow the ones of the
-  first, and the speed curve can't be read.
+- 0x15/0x84 returns as many curve points as the request asks for, but only of the
+  first curve. It ignores the curve number and has zeros behind the first curve.
 - 0x15/0x83 always returns half a step as the peak of a flat curve.
 - 0x15/0x89 returns the settings Synapse saved, not the ones written last.
 - 0x02/0x8C returns the function of the requested layer, but byte 2 is the layer
@@ -23,7 +22,8 @@ Each scroll direction has a force curve which spans one wheel step:
     force = FORCE_MAX * tension / 100 * y / 100
 
 x and y are percentages on the curve drawn in Synapse. Five control points
-describe it as two quadratic Bezier segments, P0-P1-P2 and P2-P3-P4.
+describe it as two quadratic Bezier segments, P0-P1-P2 and P2-P3-P4. The first
+curve is for scrolling up (away from the user), the second one for down.
 """
 import struct
 from typing import NamedTuple, Sequence
@@ -71,7 +71,26 @@ FUNCTION_KEYBOARD = 0x02
 FUNCTION_HYPERSHIFT = 0x0C
 FUNCTION_SCROLL_MODE = 0x12
 
-# The buttons of the 12-button side plate are 0x40-0x4b, the six buttons 0x50-0x55
+# Button IDs. All but left, right, back, forward and the wheel directions were
+# found by pressing the buttons of a real mouse.
+BUTTONS = {
+    'left': 0x01,
+    'right': 0x02,
+    'wheel-click': 0x03,
+    'back': 0x04,
+    'forward': 0x05,
+    'wheel-up': 0x09,
+    'wheel-down': 0x0a,
+    'profile': 0x0e,
+    'tilt-left': 0x34,
+    'tilt-right': 0x35,
+    'dpi': 0x60,
+    'scroll-mode': 0x6d,
+    **{f'side12-{number}': 0x3f + number for number in range(1, 13)},
+    **{f'side6-{number}': 0x4f + number for number in range(1, 7)},
+}
+
+# The 12-button side plate and its factory keys
 SIDE_BUTTONS = range(0x40, 0x4c)
 SIDE_BUTTON_KEYS = (0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E)
 
@@ -250,10 +269,10 @@ def custom_image(steps: int | tuple[int, int], tension: int | tuple[int, int], c
     """
     Build the 560-byte custom profile image
 
-    :param steps: Steps per wheel revolution (8-96), a tuple sets each direction
-    :param tension: Scroll tension (0-100), a tuple sets each direction
+    :param steps: Steps per wheel revolution (8-96), a tuple sets up and down
+    :param tension: Scroll tension (0-100), a tuple sets up and down
     :param curve: Five control points (x, y) in percent
-    :param other_curve: Control points of the second direction, mirrored if not given
+    :param other_curve: Control points for scrolling down, mirrored if not given
     :param speed_curve: Up to eight points of the speed curve
     :param samples: Curve samples to use, chosen automatically if not given
     """
@@ -332,17 +351,6 @@ def block_points(image: bytes, index: int) -> int:
     return max(0, min(POINTS_PER_BLOCK, _point_counts(image)[number] - offset))
 
 
-def read_points(offset: int, points: int) -> Command:
-    """
-    Read up to eight force curve points
-
-    :param offset: First point, the second curve starts after the first one
-    :param points: Number of points
-    """
-    selector = struct.pack('>BBBHH', 0x01, CUSTOM, 0x01, offset, points)
-    return Command(0x15, 0x84, selector.ljust(BLOCK_SIZE, b'\0'))
-
-
 def read_block(index: int, points: int = 0) -> Command:
     """
     Read one of the seven blocks of a custom profile image
@@ -417,6 +425,51 @@ def image_from_curves(settings: bytes, curve: Curve, other_curve: Curve, speed_c
     return image + _curve_block(3, 0, speed_curve)
 
 
+def settings_fit(settings: bytes, curve: Curve) -> bool:
+    """
+    Check if the settings Synapse saved belong to the first curve in use
+
+    :param settings: First block of a custom profile image
+    :param curve: The first force curve as (degrees, force) points
+    """
+    steps, tension, controls = parse_settings(settings)
+    if not all(STEPS_MIN <= value <= STEPS_MAX for value in steps):
+        return False
+    expected = force_curve(controls[0], steps[0], tension[0])
+    return (abs(expected[-1][0] - curve[-1][0]) < 0.001
+            and abs(max(force for _, force in expected) - max(force for _, force in curve)) < 0.001)
+
+
+def second_curve(settings: bytes, curve: Curve) -> list[Point]:
+    """
+    Get the force curve for scrolling down, which the mouse doesn't tell
+
+    It comes from the Synapse settings if they fit to the first curve. Otherwise
+    it is the first curve mirrored, like Synapse does while both are linked.
+
+    :param settings: First block of a custom profile image
+    :param curve: The first force curve as (degrees, force) points
+    """
+    if settings_fit(settings, curve):
+        steps, tension, controls = parse_settings(settings)
+        return force_curve(controls[1], steps[1], tension[1])
+    return [(curve[-1][0] - angle, force) for angle, force in reversed(curve)]
+
+
+def complete_image(image: bytes) -> bytes:
+    """
+    Replace the second curve of an image from the driver if it is missing
+
+    The mouse answers with the first curve again when the driver asks for the
+    second one.
+    """
+    first, second = ([point for index in blocks for point in parse_points(image[index * BLOCK_SIZE:(index + 1) * BLOCK_SIZE])]
+                     for blocks in ((2, 3), (4, 5)))
+    if not first or first[-1][0] <= 0 or second != first:
+        return image
+    return image_from_curves(image, first, second_curve(image, first))
+
+
 def parse_custom_image(image: bytes) -> CustomProfile:
     """
     Parse a custom profile image and check that it is consistent
@@ -459,16 +512,28 @@ def with_tension(image: bytes, tension: int) -> bytes:
     If they are out of date, the steps are kept and the default curve is used.
     """
     steps, _, controls = parse_settings(image)
-    angles = [parse_points(image[index * BLOCK_SIZE:(index + 1) * BLOCK_SIZE])[-1:]
-              for index in ((3, 5)[number] if _point_counts(image)[number] > POINTS_PER_BLOCK else (2, 4)[number] for number in (0, 1))]
-    if all(angle and angle[0][0] > 0 for angle in angles):
-        current = (round(360 / angles[0][0][0]), round(360 / angles[1][0][0]))
-        if current != steps:
-            return custom_image(current, (tension, tension))
+    last = 3 if _point_counts(image)[0] > POINTS_PER_BLOCK else 2
+    points = parse_points(image[last * BLOCK_SIZE:(last + 1) * BLOCK_SIZE])
+    if points and points[-1][0] > 0:
+        current = round(360 / points[-1][0])
+        if current != steps[0]:
+            return custom_image(current, tension)
     return custom_image(steps, (tension, tension), controls[0], controls[1])
 
 
 # Button mappings
+
+def button_id(name: str) -> int:
+    """
+    Get a button ID by its name in BUTTONS or as a hexadecimal number
+    """
+    if name in BUTTONS:
+        return BUTTONS[name]
+    try:
+        return int(name, 16)
+    except ValueError:
+        raise ValueError(f"unknown button {name}, use a hexadecimal ID or one of: {', '.join(BUTTONS)}") from None
+
 
 def mouse_function(button: int) -> ButtonFunction:
     """

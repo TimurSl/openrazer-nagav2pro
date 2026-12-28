@@ -22,7 +22,9 @@ Naga V2 Pro controls:
   custom-set  Write and save a 1120-character hexadecimal custom curve
   custom-extreme  Update and activate Custom with maximum or zero tension
   custom  Build and activate a Custom profile: 8-96 steps, tension 0-100
-  bind-get  Read the function of a button (hexadecimal ID, e.g. 0x40)
+  bind-get  Read the function of a button: hexadecimal ID (0x40) or name, as
+        side12-1 to side12-12, side6-1 to side6-6, wheel-click, tilt-left,
+        tilt-right, scroll-mode, dpi, profile
   bind  Set it: off, mouse:1, key:0x04, key:0x04+0x02 (HID key + modifiers)
         or hypershift
 EOF
@@ -69,11 +71,11 @@ case "$mode" in
         custom="$1 $2"
         ;;
     bind-get)
-        [[ $# -eq 2 && "$1" =~ ^0x[[:xdigit:]]{1,2}$ && ( $2 == normal || $2 == hypershift ) ]] || { usage >&2; exit 2; }
+        [[ $# -eq 2 && "$1" =~ ^(0x[[:xdigit:]]{1,2}|[a-z][a-z0-9-]*)$ && ( $2 == normal || $2 == hypershift ) ]] || { usage >&2; exit 2; }
         custom="$1 $2"
         ;;
     bind)
-        [[ $# -eq 3 && "$1" =~ ^0x[[:xdigit:]]{1,2}$ && ( $2 == normal || $2 == hypershift ) ]] || { usage >&2; exit 2; }
+        [[ $# -eq 3 && "$1" =~ ^(0x[[:xdigit:]]{1,2}|[a-z][a-z0-9-]*)$ && ( $2 == normal || $2 == hypershift ) ]] || { usage >&2; exit 2; }
         [[ $3 =~ ^(off|hypershift|mouse:[1-9]|key:0x[[:xdigit:]]{1,2}(\+0x[[:xdigit:]]{1,2})?)$ ]] || { usage >&2; exit 2; }
         custom="$1 $2 $3"
         ;;
@@ -108,6 +110,12 @@ custom_profile = value if mode == "custom-set" else None
 extreme = value if mode == "custom-extreme" else None
 wait_seconds = float(os.environ.get("RAZER_MODE_WAIT_SECONDS", "5"))
 current_operation = "starting"
+button_id = None
+if mode in ("bind", "bind-get"):
+    try:
+        button_id = naga_v2_pro.button_id(value.split()[0])
+    except ValueError as error:
+        raise SystemExit(f"[razer-mode] {error}")
 
 
 def status(message):
@@ -266,13 +274,13 @@ try:
                     f"setting button {button} on {device.name}",
                     f"Setting button {button} ({layer} layer) on {device.name}...",
                 ):
-                    device.set_button_mapping(int(button, 16), parse_function(function[0]), hypershift)
+                    device.set_button_mapping(button_id, parse_function(function[0]), hypershift)
                 changed += 1
             with waiting(
                 f"reading button {button} from {device.name}",
                 f"Reading button {button} ({layer} layer) from {device.name}...",
             ):
-                current = device.get_button_mapping(int(button, 16), hypershift)
+                current = device.get_button_mapping(button_id, hypershift)
             print(f"{device.name}: button={button}, layer={layer}, function=0x{current.function:02x}, data={current.data.hex()}")
             continue
 
