@@ -71,8 +71,8 @@ FUNCTION_KEYBOARD = 0x02
 FUNCTION_HYPERSHIFT = 0x0C
 FUNCTION_SCROLL_MODE = 0x12
 
-# Button IDs. All but left, right, back, forward and the wheel directions were
-# found by pressing the buttons of a real mouse.
+# Button IDs. All but left, right and the wheel directions were found by pressing
+# the buttons of a real mouse.
 BUTTONS = {
     'left': 0x01,
     'right': 0x02,
