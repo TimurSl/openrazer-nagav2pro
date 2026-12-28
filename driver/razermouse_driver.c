@@ -3156,25 +3156,52 @@ static const struct {
 };
 static_assert(ARRAY_SIZE(hyperscroll_custom_blocks) * RAZER_HYPERSCROLL_CUSTOM_BLOCK_SIZE == RAZER_HYPERSCROLL_CUSTOM_PROFILE_SIZE);
 
+/* Force multiplier over the wheel speed: (-720, 1.0), (0, 1.0), (720, 1.0) */
+static const unsigned char hyperscroll_speed_curve[] = {
+    0x01, 0x06, 0x03, 0x00, 0x00, 0x00, 0x03,
+    0x00, 0x00, 0x34, 0xc4, 0x00, 0x00, 0x80, 0x3f,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3f,
+    0x00, 0x00, 0x34, 0x44, 0x00, 0x00, 0x80, 0x3f,
+};
+
+/**
+ * Get the number of points in a curve block according to the header block
+ */
+static unsigned int razer_hyperscroll_custom_block_points(const unsigned char *profile, size_t index)
+{
+    const unsigned char *header = &profile[1 * RAZER_HYPERSCROLL_CUSTOM_BLOCK_SIZE];
+    const unsigned char *selector = hyperscroll_custom_blocks[index].selector;
+    unsigned int points;
+    size_t offset;
+
+    /* Big endian number of points of curve one, two and three */
+    offset = 20 + (selector[2] - 1) * 2;
+    points = (header[offset] << 8) | header[offset + 1];
+    if (points <= selector[4])
+        return 0;
+
+    return min_t(unsigned int, points - selector[4], RAZER_HYPERSCROLL_CUSTOM_BLOCK_POINTS);
+}
+
 /**
  * Check if a block of the custom profile is in use. Synapse doesn't send the
  * continuation of a curve which fits into one report.
  */
 static bool razer_hyperscroll_custom_block_used(const unsigned char *profile, size_t index)
 {
-    const unsigned char *header = &profile[1 * RAZER_HYPERSCROLL_CUSTOM_BLOCK_SIZE];
-    const unsigned char *selector = hyperscroll_custom_blocks[index].selector;
-    size_t offset;
-
-    if (hyperscroll_custom_blocks[index].command != 0x04 || selector[4] == 0)
+    if (hyperscroll_custom_blocks[index].command != 0x04 || hyperscroll_custom_blocks[index].selector[4] == 0)
         return true;
 
-    /* Big endian number of points of curve one, two and three */
-    offset = 20 + (selector[2] - 1) * 2;
-
-    return ((header[offset] << 8) | header[offset + 1]) > selector[4];
+    return razer_hyperscroll_custom_block_points(profile, index) > 0;
 }
 
+/**
+ * Read the custom profile
+ *
+ * The first block has the settings Synapse saved last, which can be older than
+ * the curves. The device can't return the speed curve, it answers with points of
+ * the force curves instead, so this is the one Synapse always uses.
+ */
 static int razer_get_hyperscroll_custom_profile(struct razer_mouse_device *device, unsigned char *profile)
 {
     struct razer_report request = {0};
@@ -3195,7 +3222,20 @@ static int razer_get_hyperscroll_custom_profile(struct razer_mouse_device *devic
 
         command = hyperscroll_custom_blocks[index].command;
         selector = hyperscroll_custom_blocks[index].selector;
+
+        if (command == 0x04 && selector[2] == 0x03) {
+            memset(block, 0, RAZER_HYPERSCROLL_CUSTOM_BLOCK_SIZE);
+            memcpy(block, hyperscroll_speed_curve, sizeof(hyperscroll_speed_curve));
+            /* The number of speed curve points in the header has to match */
+            profile[1 * RAZER_HYPERSCROLL_CUSTOM_BLOCK_SIZE + 24] = 0;
+            profile[1 * RAZER_HYPERSCROLL_CUSTOM_BLOCK_SIZE + 25] = 3;
+            continue;
+        }
+
         request = razer_chroma_misc_get_hyperscroll_custom_profile(command, selector, hyperscroll_custom_blocks[index].selector_length);
+        /* The device returns as many points as it is asked for */
+        if (command == 0x04)
+            request.arguments[6] = razer_hyperscroll_custom_block_points(profile, index);
         request.transaction_id.id = 0x1f;
 
         err = razer_send_payload(device, &request, &response);
@@ -3358,8 +3398,11 @@ static ssize_t razer_attr_read_button_mapping(struct device *dev, struct device_
     if (err)
         return err;
 
-    if (memcmp(response.arguments, selector, sizeof(selector)))
+    if (memcmp(response.arguments, selector, 2))
         return -EINVAL;
+
+    /* The device answers with the layer which was written last, not with the requested one */
+    response.arguments[2] = selector[2];
 
     return sysfs_emit(buf, "%*phN\n", RAZER_BUTTON_MAPPING_SIZE, response.arguments);
 }

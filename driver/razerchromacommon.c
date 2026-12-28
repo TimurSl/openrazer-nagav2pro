@@ -1645,6 +1645,8 @@ struct razer_report razer_chroma_misc_set_hyperscroll_custom_profile(unsigned ch
  * Get the function of one button
  *
  * The selector is: onboard profile, button ID, layer (0 = normal, 1 = Hypershift).
+ * The third argument of the response is not the requested layer but the one
+ * which was written last.
  */
 struct razer_report razer_chroma_misc_get_button_mapping(const unsigned char *selector)
 {
