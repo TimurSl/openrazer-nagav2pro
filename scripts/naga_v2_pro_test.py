@@ -15,15 +15,17 @@
     sudo python3 scripts/naga_v2_pro_test.py              все этапы
     sudo python3 scripts/naga_v2_pro_test.py --only modes,hypershift
     sudo python3 scripts/naga_v2_pro_test.py --restore ФАЙЛ
-    sudo python3 scripts/naga_v2_pro_test.py --factory 0x41      заводская клавиша
+    sudo python3 scripts/naga_v2_pro_test.py --factory 0x60,0x6d  заводские функции
     python3 scripts/naga_v2_pro_test.py --demo            без мыши, на эмуляторе
 """
 import argparse
+import contextlib
 import datetime
 import glob
 import json
 import os
 import select
+import signal
 import struct
 import subprocess
 import sys
@@ -89,17 +91,29 @@ SECTIONS = {
 }
 
 
+# The functions of a new mouse, without the keys of the side plates
+FACTORY = {
+    0x01: '0101010000', 0x02: '0101020000', 0x03: '0101030000', 0x04: '0101040000', 0x05: '0101050000', 0x09: '0101090000', 0x0a: '01010a0000',
+    0x0e: '0701040000', 0x34: '0e03680014', 0x35: '0e03690014', 0x60: '0601060000', 0x6d: '1201040000',
+}
+
+
 def factory_key(button):
-    """HID key of a button on the 12-button side plate: 1-9, 0, - and ="""
-    if button not in naga.SIDE_BUTTONS:
-        return None
-    return naga.SIDE_BUTTON_KEYS[button - naga.SIDE_BUTTONS.start]
+    """HID key of a side button: 1-9, 0, - and = with twelve buttons, 1-6 with six"""
+    for first, count in ((0x40, 12), (0x50, 6)):
+        if first <= button < first + count:
+            return naga.SIDE_BUTTON_KEYS[button - first]
+    return None
 
 
 def factory_mapping(button, layer, profile=1):
-    """The mapping a new mouse has. The Hypershift layer really has length 1."""
-    length = 1 if layer else 2
-    return bytes((profile, button, layer, naga.FUNCTION_KEYBOARD, length, 0, factory_key(button), 0, 0, 0))
+    """The mapping a new mouse has, None for an unknown button. The keys of the Hypershift layer really have length 1."""
+    key = factory_key(button)
+    if key is not None:
+        return bytes((profile, button, layer, naga.FUNCTION_KEYBOARD, 1 if layer else 2, 0, key, 0, 0, 0))
+    if button in FACTORY:
+        return bytes((profile, button, layer)) + bytes.fromhex(FACTORY[button]).ljust(7, b'\0')
+    return None
 
 
 # What to press for the calibration, with the code to expect
@@ -124,7 +138,15 @@ BUTTON_NAMES = {
 }
 # Left and right have to keep working, the wheel would type while scrolling
 CALIBRATION_KEEP = (0x01, 0x02, 0x09, 0x0a)
-CALIBRATION_KEYS = tuple(range(0x04, 0x28)) + tuple(range(0x68, 0x74))  # A-Z, 1-0, F13-F24
+# The key each button types during the calibration, from A on
+CALIBRATION_KEYS = {button: 0x04 + index for index, button in enumerate(sorted(button for button in naga.BUTTONS.values() if button not in CALIBRATION_KEEP))}
+CALIBRATION_SPARE_KEYS = tuple(range(0x1e, 0x28)) + tuple(range(0x68, 0x74))  # 1-0, F13-F24
+
+
+def is_leftover(mapping):
+    """Check if a button still types its key of an interrupted calibration"""
+    _, button, layer = mapping[:3]
+    return layer == naga.NORMAL and button in CALIBRATION_KEYS and mapping[3:] == naga.set_button(button, naga.key_function(CALIBRATION_KEYS[button])).arguments[3:]
 
 
 class DeviceError(Exception):
@@ -294,15 +316,9 @@ class DemoMouse(Mouse):
         self.mode = 0
         self.map = {}
         self.last_layer = {}
-        for button in range(0x40, 0x4c):
+        for button in naga.BUTTONS.values():
             for layer in (naga.NORMAL, naga.HYPERSHIFT):
                 self.map[button, layer] = factory_mapping(button, layer)[3:]
-        for button, function in {0x01: '0101010000', 0x02: '0101020000', 0x03: '0101030000', 0x04: '0101040000', 0x05: '0101050000',
-                                 0x09: '0101090000', 0x0a: '01010a0000', 0x0e: '0701040000', 0x34: '0e03680014', 0x35: '0e03690014',
-                                 0x50: '0201001e00', 0x51: '0202001f00', 0x52: '0201002000', 0x53: '0201002100', 0x54: '0201002200',
-                                 0x55: '0202002300', 0x60: '0601060000', 0x6d: '1201040000'}.items():
-            for layer in (naga.NORMAL, naga.HYPERSHIFT):
-                self.map[button, layer] = bytes.fromhex(function).ljust(7, b'\0')
         self.queue = []
 
     @staticmethod
@@ -423,7 +439,10 @@ class Terminal:
     def print(self, text='', style=None):
         if style and self.colour:
             text = f'\033[{self.COLOURS[style]}m{text}\033[0m'
-        print(text, flush=True)
+        try:
+            print(text, flush=True)
+        except OSError:
+            pass  # The terminal is closed, the settings still have to be restored
 
     def input(self, prompt):
         if self.colour:
@@ -472,6 +491,24 @@ class Terminal:
         after[3] &= ~termios.ECHO
         termios.tcsetattr(descriptor, termios.TCSADRAIN, after)
         return lambda: termios.tcsetattr(descriptor, termios.TCSAFLUSH, before)
+
+
+@contextlib.contextmanager
+def uninterrupted(terminal):
+    """Finish writing the settings back before Ctrl+C or a closed terminal stops the test, unless the user insists"""
+    presses = []
+
+    def handler(number, _):
+        presses.append(number)
+        if presses.count(signal.SIGINT) > 2:
+            raise KeyboardInterrupt
+        terminal.print('  Подожди, возвращаю настройки (ещё раз Ctrl+C - бросить)' if len(presses) > 1 else '  Подожди, возвращаю настройки', 'bad')
+    before = {number: signal.signal(number, handler) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        for number, old in before.items():
+            signal.signal(number, old)
 
 
 class Session:
@@ -762,6 +799,7 @@ class Session:
         except (DeviceError, ValueError) as error:
             self.terminal.print(f'  x Custom не читается: {error}', 'bad')
         try:
+            self.remove_leftovers()
             for button in (self.button, self.shift_button):
                 self.backup['buttons'] += [mapping.hex() for mapping in self.read_layers(button).values()]
         except (DeviceError, ValueError) as error:
@@ -774,6 +812,32 @@ class Session:
             self.terminal.print(f'Режимы: {", ".join(names)}; активен {names[self.backup["position"] - 1]}')
         self.save_report()
         self.terminal.print(f'Копия настроек и отчёт: {self.report_path}')
+
+    def remove_leftovers(self):
+        """
+        Look for the temporary keys of a calibration which didn't get to restore them
+
+        They would be taken for the user's own functions and be written back.
+        """
+        found = []
+        for button in CALIBRATION_KEYS:
+            mapping = self.read_button(button, naga.NORMAL, quiet=True, required=False)
+            if mapping is not None and is_leftover(mapping):
+                found.append(button)
+        if not found:
+            return
+        self.terminal.print()
+        self.terminal.print('Похоже, прошлая калибровка не вернула бинды этих кнопок, они печатают её временные буквы:', 'bad')
+        for button in found:
+            self.terminal.print(f'  0x{button:02x} {BUTTON_NAMES[button]}: {key_name(CALIBRATION_KEYS[button])}')
+        answer = self.terminal.ask('Поставить им заводские функции? (n - это мои бинды)')
+        if answer == 'q':
+            raise Quit
+        if answer == 'y':
+            set_factory(self, found, (naga.NORMAL,))
+            # This isn't something to undo
+            self.changed.discard('buttons')
+            self.changed_buttons.clear()
 
     def restore_buttons(self):
         """Write the changed mappings back at once and get the buttons where that failed"""
@@ -1038,12 +1102,10 @@ def stage_calibrate(session):
 
     def action():
         plate = session.terminal.choose('Какая боковая панель стоит, сколько на ней кнопок?', list(SIDE_PLATES))
-        # The codes of the two buttons aren't known for sure
-        last = 0xff if plate == '2' else 0x7f
-        session.terminal.print(f'  Читаю кнопки, около {10 if plate == "2" else 5} секунд', 'dim')
+        session.terminal.print('  Читаю кнопки, около 5 секунд', 'dim')
         known = {tuple(bytes.fromhex(mapping)[1:3]) for mapping in session.backup['buttons']}
         buttons = []
-        for button in range(0x01, last + 1):
+        for button in range(0x01, 0x80):
             mapping = session.read_button(button, naga.NORMAL, quiet=True, required=False)
             if mapping is None or button in CALIBRATION_KEEP:
                 continue
@@ -1051,10 +1113,12 @@ def stage_calibrate(session):
             if (button, naga.NORMAL) not in known:
                 session.backup['buttons'].append(mapping.hex())
         session.save_report()
-        if not session.check(0 < len(buttons) <= len(CALIBRATION_KEYS), f'кнопок с номерами: {len(buttons)}, их бинды сохранены'):
+        unknown = [button for button in buttons if button not in CALIBRATION_KEYS]
+        if not session.check(buttons and len(unknown) <= len(CALIBRATION_SPARE_KEYS), f'кнопок с номерами: {len(buttons)}, их бинды сохранены'):
             return
 
-        codes = dict(zip(CALIBRATION_KEYS, buttons))
+        codes = {CALIBRATION_KEYS[button]: button for button in buttons if button in CALIBRATION_KEYS}
+        codes.update(zip(CALIBRATION_SPARE_KEYS, unknown))
         session.button_map.clear()
         found = session.button_map
         try:
@@ -1090,7 +1154,8 @@ def stage_calibrate(session):
                     found[name] = button
                 session.terminal.print(f'    0x{button:02x}  {name}', 'ok')
         finally:
-            failed = session.restore_buttons()
+            with uninterrupted(session.terminal):
+                failed = session.restore_buttons()
             session.check(not failed, 'старые бинды вернулись' if not failed else 'не вернулись бинды: ' + ', '.join(f'0x{button:02x}' for button in failed))
 
         expected = dict(SIDE_PLATES[plate] + OTHER_BUTTONS)
@@ -1340,7 +1405,7 @@ def parse_arguments():
     parser.add_argument('--shift-button', type=lambda text: int(text, 16), default=0x41, metavar='ID', help='кнопка Hypershift для теста (по умолчанию 0x41)')
     parser.add_argument('--pid', type=lambda text: int(text, 16), choices=PRODUCT_IDS, metavar='PID', help='00a7 - кабель, 00a8 - донгл')
     parser.add_argument('--restore', metavar='ФАЙЛ', help='вернуть настройки из отчёта прошлого запуска')
-    parser.add_argument('--factory', metavar='ID', help='вернуть заводские клавиши боковым кнопкам, через запятую: 0x40 - первая, 0x4b - двенадцатая')
+    parser.add_argument('--factory', metavar='ID', help='вернуть кнопкам заводские функции, номера через запятую, например 0x60,0x6d')
     parser.add_argument('--force', action='store_true', help='запускать этапы, даже если старые настройки не прочитались')
     parser.add_argument('--demo', action='store_true', help='эмулятор вместо мыши')
     parser.add_argument('--yes', action='store_true', help='отвечать "да" на всё, только вместе с --demo')
@@ -1355,8 +1420,9 @@ def parse_arguments():
         arguments.factory = [int(text, 16) for text in arguments.factory.split(',')] if arguments.factory else []
     except ValueError:
         parser.error('--factory: номера вида 0x41')
-    if any(button not in naga.SIDE_BUTTONS for button in arguments.factory):
-        parser.error('--factory: заводские клавиши известны только для 0x40-0x4b')
+    unknown = [f'0x{button:02x}' for button in arguments.factory if factory_mapping(button, naga.NORMAL) is None]
+    if unknown:
+        parser.error(f'--factory: не знаю заводскую функцию кнопок {", ".join(unknown)}')
     arguments.stages = arguments.only.split(',') if arguments.only else [name for name in STAGES if name not in EXTRA_STAGES]
     for name in arguments.stages:
         if name not in STAGES:
@@ -1364,18 +1430,18 @@ def parse_arguments():
     return arguments
 
 
-def set_factory(session, buttons):
-    """Give side buttons the keys a new mouse has"""
+def set_factory(session, buttons, layers=(naga.HYPERSHIFT, naga.NORMAL)):
+    """Give buttons the functions a new mouse has"""
     onboard = session.command(naga.Command(0x05, 0x84, bytes(1)), 'активный профиль памяти', required=False)
     if onboard and 1 <= onboard[0] <= 5:
         session.onboard_profile = onboard[0]
     passed = True
     for button in buttons:
-        for layer in (naga.HYPERSHIFT, naga.NORMAL):
+        for layer in layers:
             wanted = factory_mapping(button, layer, session.onboard_profile)
             before = session.read_button(button, layer, quiet=True)
             session.write(naga.Command(0x02, 0x0c, wanted), f'{"Hypershift" if layer else "обычный слой"}, было: {before[3:].hex(" ")}')
-            passed &= session.check(session.read_button(button, layer, quiet=True) == wanted, f'0x{button:02x}: {describe_mapping(wanted)}')
+            passed &= session.check(session.read_button(button, layer, quiet=True) == wanted, f'0x{button:02x} {BUTTON_NAMES[button]}: {describe_mapping(wanted)}')
     return passed
 
 
@@ -1399,10 +1465,22 @@ def main():
         if report.get('version', 1) < REPORT_VERSION:
             sys.exit('Этот отчёт от старой версии теста, бинд кнопки Hypershift в нём сохранён с ошибкой. '
                      'Для боковой кнопки используй --factory, например --factory 0x41')
-        return 0 if session.restore(report['backup']) else 1
+        for index, mapping in enumerate(report['backup']['buttons']):
+            profile, button, layer = bytes.fromhex(mapping)[:3]
+            if is_leftover(bytes.fromhex(mapping)):
+                terminal.print(f'В отчёте у 0x{button:02x} {BUTTON_NAMES[button]} буква от прошлой калибровки, поставлю заводскую функцию', 'bad')
+                report['backup']['buttons'][index] = factory_mapping(button, layer, profile).hex()
+        with uninterrupted(terminal):
+            return 0 if session.restore(report['backup']) else 1
 
     if arguments.factory:
         return 0 if set_factory(session, arguments.factory) else 1
+
+    def stop(*_):
+        raise KeyboardInterrupt
+    # A closed terminal has to restore the settings, too
+    signal.signal(signal.SIGHUP, stop)
+    signal.signal(signal.SIGTERM, stop)
 
     restored = True
     try:
@@ -1413,7 +1491,8 @@ def main():
         terminal.print('Останавливаюсь')
     finally:
         if session.changed:
-            restored = session.restore()
+            with uninterrupted(terminal):
+                restored = session.restore()
         session.save_report()
     failed = summary(session)
     if not restored:

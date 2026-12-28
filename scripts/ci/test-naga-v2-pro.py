@@ -5,6 +5,9 @@ Checks the Naga V2 Pro protocol module without a device.
 - Builds the same packets as Synapse in the USB captures.
 - Runs scripts/naga_v2_pro_test.py against its emulated mouse.
 """
+import contextlib
+import importlib.util
+import io
 import os
 import subprocess
 import sys
@@ -168,6 +171,22 @@ class TestNagaV2Pro(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run([sys.executable, script, "--demo", "--yes"], cwd=directory, capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_interrupted_calibration(self):
+        # Don't take the temporary keys of a calibration for the user's functions
+        spec = importlib.util.spec_from_file_location("naga_v2_pro_test", os.path.join(repo_root, "scripts", "naga_v2_pro_test.py"))
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        mouse = script.DemoMouse()
+        factory = dict(mouse.map)
+        for button, function in ((0x60, "0202001c000000"), (0x6d, "0202001d000000")):
+            mouse.map[button, naga.NORMAL] = bytes.fromhex(function)
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
+            session = script.Session(mouse, script.Terminal(True), 0x40, 0x41)
+            session.report_path = os.path.join(directory, "report.json")
+            session.make_backup()
+        self.assertEqual(mouse.map, factory)
+        self.assertFalse(session.changed)
 
 
 if __name__ == "__main__":
